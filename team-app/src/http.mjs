@@ -7,15 +7,23 @@ import {searchRecords,getRecords,getState} from './evidence.mjs';
 import {Channels} from './channels.mjs';
 import {ChatService} from './chat.mjs';
 import {versionedHttp} from './versioned-http.mjs';
+import {WeComGroupSearch} from './wecom-group.mjs';
 import {organizationPage} from './organization-page.mjs';
 import {Onboarding} from './onboarding.mjs';
 import {OnboardingPage} from './onboarding-page.mjs';
 import {CurrentKnowledge, setKnowledgeReadMode} from './current-knowledge.mjs';
 import {startKnowledgeWorkers} from './knowledge-wiki.mjs';
 
-export function createKnowledgeServer(store, model, project, {authRequired = true, legacyAsk = false, allowLegacyTokens = false, currentKnowledge = false} = {}) {
+function createChannelServices(store, model, auth, groupFetch) {
+ const channels = new Channels(store, auth);
+ const chat = new ChatService(store, model, auth);
+ const groupSearch = new WeComGroupSearch(store, channels, chat, groupFetch);
+ return {channels, chat, groupSearch};
+}
+
+export function createKnowledgeServer(store, model, project, {authRequired = true, legacyAsk = false, allowLegacyTokens = false, currentKnowledge = false, groupFetch} = {}) {
  const auth=new Auth(store,project),defaultProject=project;
- const channels=new Channels(store,auth),chat=new ChatService(store,model,auth);
+ const {channels, chat, groupSearch} = createChannelServices(store, model, auth, groupFetch);
  const onboarding=new Onboarding(store,auth);
  const attempts=new Map();
  const localUser = authRequired ? null : store.localValidationUser(project.id);
@@ -60,7 +68,7 @@ export function createKnowledgeServer(store, model, project, {authRequired = tru
     const rate=attempts.get(key)??{count:0,until:now+60000};if(rate.until<now){rate.count=0;rate.until=now+60000;}rate.count++;attempts.set(key,rate);
     if(rate.count>60)return send(429,{error:'操作过于频繁，请稍后重试'});
    }
-   if(await versionedHttp({req,url,input,send,store,model,auth,channels,chat,onboarding,bearer,cookie,sessionUser,knowledge}))return;
+   if(await versionedHttp({req,url,input,send,store,model,auth,channels,chat,onboarding,bearer,cookie,sessionUser,knowledge,groupSearch}))return;
    if(url.pathname.startsWith('/api/auth/')){
     const action=url.pathname.slice(10);
     if(req.method==='POST'&&['register','login','device-start','device-poll'].includes(action)){

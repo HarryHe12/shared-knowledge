@@ -12,22 +12,11 @@ const integer = (value, fallback, max) => {
 
 // Every client uses the same business API. Channel restrictions apply to raw
 // evidence and history as well as to generated answers, including after awaits.
-export async function versionedHttp({req, url, input, send, store, model, auth, channels, chat, onboarding, bearer, cookie, sessionUser, knowledge}) {
+export async function versionedHttp({req, url, input, send, store, model, auth, channels, chat, onboarding, bearer, cookie, sessionUser, knowledge, groupSearch}) {
   if (!url.pathname.startsWith('/api/v1/')) return false;
   const path = url.pathname.slice('/api/v1/'.length);
   const method = req.method;
-  if (path === 'capabilities' && method === 'GET') {
-    send(200, {api_version: 1, audience: 'staff', features: ['organizations', 'onboarding', 'channels', 'conversations', 'records', 'state', 'citations'], transport: 'https-json'});
-    return true;
-  }
-  const login = /^channels\/([^/]+)\/(login|bridge|federate)$/.exec(path);
-  if (login && method === 'POST') {
-    const result = login[2] === 'federate' ? channels.federate(login[1], bearer, input) : login[2] === 'login'
-      ? await channels.login(input.code, login[1])
-      : await channels.bridge(login[1], bearer, input.external_id);
-    send(200, result);
-    return true;
-  }
+  if (await publicRoute({method, path, req, input, send, channels, bearer, groupSearch})) return true;
   const channel = sessionUser ? null : channels.authenticate(bearer);
   const user = sessionUser ?? channel?.user;
   if (!user) throw fail('请先登录员工账号', 401);
@@ -143,6 +132,26 @@ export async function versionedHttp({req, url, input, send, store, model, auth, 
   if (result === undefined) throw fail('未找到接口', 404);
   send(200, result);
   return true;
+}
+
+async function publicRoute({method, path, req, input, send, channels, bearer, groupSearch}) {
+  if (path === 'wecom-group/search' && method === 'POST') {
+    send(200, await groupSearch.handle(req, input));
+    return true;
+  }
+  if (path === 'capabilities' && method === 'GET') {
+    send(200, {api_version: 1, audience: 'staff', features: ['organizations', 'onboarding', 'channels', 'conversations', 'records', 'state', 'citations'], transport: 'https-json'});
+    return true;
+  }
+  const login = /^channels\/([^/]+)\/(login|bridge|federate)$/.exec(path);
+  if (login && method === 'POST') {
+    const result = login[2] === 'federate' ? channels.federate(login[1], bearer, input) : login[2] === 'login'
+      ? await channels.login(input.code, login[1])
+      : await channels.bridge(login[1], bearer, input.external_id);
+    send(200, result);
+    return true;
+  }
+  return false;
 }
 
 async function knowledgeRead({method, path, store, knowledge, user, scope, scopeIds, input, chat, authorize}) {
