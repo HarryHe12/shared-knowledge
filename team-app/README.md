@@ -113,6 +113,31 @@ node team-app/scripts/knowledge.mjs state
 
 员工在浏览器确认本人设备后，`--wait` 自动领取凭证并记住默认范围；凭证保存在 macOS 钥匙串或 Windows 凭据管理器，不在配置文件或命令参数中；Linux 自动凭据适配尚未实现。Agent 名称和应用密钥不能赋予员工权限。`search-all` 自动汇总当前员工在公司内的已授权范围，`chat-save` 通过统一对话接口按关键词和岗位自动推导可写范围保存；也可通过 `use-scope --scope '<范围ID>'` 固定单范围操作。未提供 MCP Server，将来可在这些工具上增加符合官方授权规范的 MCP 适配。
 
+### 企微内部群知识查询
+
+在内部测试群中 @ 普通模式机器人提问。机器人调用插件后收到送达回执，群里的「消息推送」显示业务答案及来源。服务对每次查询核对提问者、授权人和全部登记接收人的有效绑定、公司成员身份以及共有的可读范围。
+
+1. 在知识服务的组织管理页核实每位真人群成员的企微 UserID 与知识账号绑定。选择一个已启用的企业微信接入；其公司、品牌或门店上限同样适用。
+2. 打开目标群「聊天信息 → 消息推送」，创建专用于这个群的推送并保管好 Webhook。普通模式插件能从已验证的企业域名接收提问者 UserID。它无法核实发起提问的群或自动同步群成员；其他地方触发时，答案仍发往配置的测试群。变更成员前，先暂停插件并核对接收人名单。
+3. 在服务端用 `TEAM_WECOM_GROUP_CONFIG_FILE` 指向只有运维和服务账号能读取的绝对路径。以下示例的身份均为合成标识。`members` 的键为企微 UserID，值为知识账号 ID，`grantor_user_id` 必须来自该名单。
+
+```json
+{
+  "tenant_id": "example-company",
+  "app_id": "example-wecom-channel",
+  "grantor_user_id": "example-user-a",
+  "members": {"employee-a": "example-user-a", "employee-b": "example-user-b"},
+  "token_env": "WECOM_GROUP_PLUGIN_TOKEN",
+  "webhook_env": "WECOM_GROUP_WEBHOOK"
+}
+```
+
+4. 服务环境变量 `WECOM_GROUP_WEBHOOK` 保存目标群 Webhook，`WECOM_GROUP_PLUGIN_TOKEN` 保存独立随机凭据（至少 32 个字符）。先备份，再按部署流程加载环境。撤销配置时移除 `TEAM_WECOM_GROUP_CONFIG_FILE` 并重新加载服务。
+5. 在普通模式机器人添加 API 插件，插件 URL 填已在企微验证的服务域名，例如 `https://kb.example.test`。授权方式选 `Service token / API key`、位置选 `Header`、参数名填 `Authorization`、值填 `Bearer ` 加专用凭据。提问人请求头 `X-WeCom-User-Id` 由企微生成。工具使用 `POST /api/v1/wecom-group/search`，JSON Body 的必填字符串 `query` 是业务问题，响应字符串 `message` 是送达回执。可使用成员选择测试群内登记的员工。
+6. 在插件调试中用无敏感信息的问题确认回执和群内实际投递，再保存、挂载插件并从群里 @ 验收。若推送超时，先核对群内是否已收到；系统会短暂抑制同一员工相同问题的重复推送。
+
+[企微智能机器人插件说明](https://open.work.weixin.qq.com/help2/pc/21652) · [企微群消息推送说明](https://developer.work.weixin.qq.com/document/path/91770)
+
 ## 未来内部小程序接入
 
 服务器已实现应用登记、范围上限、员工绑定、官方登录交换与 SDK 请求适配；本次不接入小程序页面。以后每个品牌需要：
