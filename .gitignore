@@ -34,3 +34,4 @@ deps/baoyu-url-to-markdown/scripts/bun.lock
 /team-app/.data/
 /kb-system/collector/.data/
 /test-results/
+.deploy.local.md
