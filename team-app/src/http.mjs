@@ -13,6 +13,7 @@ import {Onboarding} from './onboarding.mjs';
 import {OnboardingPage} from './onboarding-page.mjs';
 import {CurrentKnowledge, setKnowledgeReadMode} from './current-knowledge.mjs';
 import {startKnowledgeWorkers} from './knowledge-wiki.mjs';
+import {mcpHttp} from './mcp.mjs';
 
 function createChannelServices(store, model, auth, groupFetch) {
  const channels = new Channels(store, auth);
@@ -37,6 +38,7 @@ export function createKnowledgeServer(store, model, project, {authRequired = tru
   try {
    const url=new URL(req.url,'http://localhost');
    if(req.method==='GET'&&['/account','/admin','/organization','/join','/approvals'].includes(url.pathname)){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",'Referrer-Policy':'no-referrer'});return res.end(['/join','/approvals'].includes(url.pathname)?OnboardingPage:url.pathname==='/organization'?organizationPage:authPage);}
+   if(await mcpHttp({req,res,url,send,store,auth,channels,chat,knowledge}))return;
    if(!url.pathname.startsWith('/api/'))return send(404,{error:'请使用 Skill 或 /account'});
    let project=defaultProject;
    const bearer=(req.headers.authorization??'').replace(/^Bearer /,'');

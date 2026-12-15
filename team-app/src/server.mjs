@@ -1,9 +1,11 @@
 import {Auth} from './auth.mjs';
 import {mkdir} from 'node:fs/promises';
 import {dirname} from 'node:path';
+import {parseArgs} from 'node:util';
 import {Store} from './store.mjs';
 import {createModel} from './intelligence.mjs';
 import {createKnowledgeServer} from './http.mjs';
+import {issueMcpToken} from './mcp.mjs';
 
 import {databaseFile} from './paths.mjs';
 const file=await databaseFile();
@@ -29,6 +31,11 @@ try {
   const [, , ,projectId,userId]=process.argv;
   if(projectId!==project.id)throw new Error('只能授权默认知识库');
   store.grant(project.id,userId);store.close();console.log('已授权');
+ }else if(process.argv[2]==='create-mcp-token'){
+  const auth=new Auth(store,project);
+  const {values,positionals}=parseArgs({args:process.argv.slice(3),allowPositionals:true,options:{email:{type:'string'},label:{type:'string'}}});
+  const issued=issueMcpToken(auth,{email:values.email??positionals[0],label:values.label});
+  console.log(JSON.stringify(issued,null,2));store.close();
  }else{
   let loadedModel;
   const model=async(...args)=>{loadedModel??=createModel();return (await loadedModel)(...args);};
