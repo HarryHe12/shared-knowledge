@@ -111,7 +111,46 @@ node team-app/scripts/knowledge.mjs chat-save --text '一店冷柜已修复，�
 node team-app/scripts/knowledge.mjs state
 ```
 
-员工在浏览器确认本人设备后，`--wait` 自动领取凭证并记住默认范围；凭证保存在 macOS 钥匙串或 Windows 凭据管理器，不在配置文件或命令参数中；Linux 自动凭据适配尚未实现。Agent 名称和应用密钥不能赋予员工权限。`search-all` 自动汇总当前员工在公司内的已授权范围，`chat-save` 通过统一对话接口按关键词和岗位自动推导可写范围保存；也可通过 `use-scope --scope '<范围ID>'` 固定单范围操作。未提供 MCP Server，将来可在这些工具上增加符合官方授权规范的 MCP 适配。
+员工在浏览器确认本人设备后，`--wait` 自动领取凭证并记住默认范围；凭证保存在 macOS 钥匙串或 Windows 凭据管理器，不在配置文件或命令参数中；Linux 自动凭据适配尚未实现。Agent 名称和应用密钥不能赋予员工权限。`search-all` 自动汇总当前员工在公司内的已授权范围，`chat-save` 通过统一对话接口按关键词和岗位自动推导可写范围保存；也可通过 `use-scope --scope '<范围ID>'` 固定单范围操作。如需对接远程 MCP 客户端（如腾讯 WorkBuddy），见下方「远程 MCP 接入」。
+
+### 远程 MCP 接入（WorkBuddy）
+
+知识服务在现有 HTTP 端口上挂载标准 **MCP Streamable HTTP** 端点 `POST /mcp`（JSON-RPC 2.0，支持协议版本 `2025-03-26` 与 `2024-11-05`），通过 `Authorization: Bearer <token>` 复用现有员工会话与范围权限，**不暴露** `/admin` 或 `/onboarding` 等管理接口。
+
+暴露的 6 个核心工具：
+
+- `knowledge_scopes`：查看当前账号及全部可访问知识范围与更新状态。
+- `knowledge_search`：跨授权范围检索知识（自动生效最新覆盖，支持 `as_of`、`strategy`、`limit`、`depth`）。
+- `knowledge_save`：沉淀有复用价值的业务洞察、门店经验、规则/价格/时间变更、重要决策与工作进展（未传 `scope_id` 时按关键词与岗位自动推导落点）。协议 `instructions` 与工具描述内置了“个人记忆 vs 团队知识库”边界：个人偏好、寒暄闲聊、一次性碎碎念交给宿主 Agent 自身长期记忆，不写入团队库。
+- `knowledge_state`：查询授权范围内已登记事项的最新状态与依据原文。
+- `knowledge_wiki`：原始证据不足时补查按范围编译的 Wiki 整理稿及原文版本。
+- `knowledge_get_records`：按记录 ID 展开指定范围内的完整原文。
+
+最小配置步骤（以 WorkBuddy 为例）：
+
+1. 在服务端为已批准账号签发可撤销 MCP Token（试点期如暂不区分门店隔离，可直接为公司 `owner` 账号签发；后续恢复分店隔离时换为各门店普通员工 Token 即可，服务端无需改动）：
+
+```bash
+node team-app/src/server.mjs create-mcp-token --email owner@example.test --label WorkBuddy
+```
+
+2. 在 WorkBuddy 桌面端「专家·技能·连接器 → 连接器 → 自定义连接器」或 `~/.workbuddy/mcp.json` 中添加（远程地址须通过 HTTPS 反向代理）：
+
+```json
+{
+  "mcpServers": {
+    "shared-knowledge": {
+      "type": "streamable-http",
+      "url": "https://kb.example.test/mcp",
+      "headers": {
+        "Authorization": "Bearer <上面签发的Token>"
+      }
+    }
+  }
+}
+```
+
+3. 重启或刷新 WorkBuddy，在连接器管理页点击**「信任/启用」**即可在桌面端与已绑定的手机/小程序端使用；如需撤销访问，在 `/admin` 的「已登录设备」中撤销对应会话即可立即失效。
 
 ### 企微内部群知识查询
 

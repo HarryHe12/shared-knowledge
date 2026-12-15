@@ -1,5 +1,11 @@
 # Changelog
 
+## v3.12.0 (2026-12-16)
+
+- 新增标准远程 MCP（Streamable HTTP `POST /mcp`，JSON-RPC 2.0）服务端接口，支持 WorkBuddy 等远程 MCP 客户端通过 `Authorization: Bearer <token>` 接入并复用现有员工会话与范围 ACL，不暴露管理或审批接口。
+- 暴露 6 个核心知识工具（`knowledge_scopes`、`knowledge_search`、`knowledge_save`、`knowledge_state`、`knowledge_wiki`、`knowledge_get_records`），并在 MCP `instructions` 与工具描述中明确个人长期记忆与团队共享知识库的沉淀边界与触发时机。
+- 新增 `node team-app/src/server.mjs create-mcp-token --email <邮箱> [--label <标签>]` 运维命令，便于为已批准员工签发可在 `/admin` 随时撤销的 MCP Bearer Token。
+
 ## v3.11.0 (2026-12-11)
 
 - 支持企微普通模式机器人查询内部群成员共有的业务资料。服务核对员工身份和当前权限，通过该群专属消息推送发送答案及来源。此功能默认关闭。
