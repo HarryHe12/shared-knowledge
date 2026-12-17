@@ -1,7 +1,8 @@
 import {lookupWiki} from './wiki.mjs';
 import {searchRecords, getRecords, getState} from './evidence.mjs';
 import {extractDraft} from './extract-draft.mjs';
-import {currentWiki} from './knowledge-wiki.mjs';
+import {currentWiki, listScopeWiki} from './knowledge-wiki.mjs';
+import {deriveChunkIdempotencyKey, MAX_CHUNKS_PER_IMPORT, parseUploadedDocument, splitDocumentChunks} from './document-import.mjs';
 
 const fail = (message, status = 400) => Object.assign(new Error(message), {status});
 const integer = (value, fallback, max) => {
@@ -113,8 +114,18 @@ export async function versionedHttp({req, url, input, send, store, model, auth, 
     else if (method === 'GET') {
       const limit = integer(url.searchParams.get('limit'), 30, 100);
       const after = url.searchParams.get('after');
-      result = store.pageRecords(user, id, {limit, after});
+      const order = url.searchParams.get('order') || 'asc';
+      result = store.pageRecords(user, id, {limit, after, order});
     }
+  } else if (path === 'documents/parse' && method === 'POST') {
+    const id = scope();
+    authorize(id, true);
+    result = await parseUploadedDocument(input);
+    authorize(id, true);
+  } else if (path === 'documents/import' && method === 'POST') {
+    const id = scope();
+    authorize(id, true);
+    result = importDocumentRecords(store, knowledge, user, id, input);
   } else if (path === 'get-records' && method === 'POST') {
     const id = scope(); authorize(id); result = getRecords(store, user, id, input.ids);
   } else if (path === 'extract' && method === 'POST') {
@@ -163,11 +174,16 @@ async function knowledgeRead({method, path, store, knowledge, user, scope, scope
     const results = ids.map(id => { authorize(id); return {scope_id:id, ...getState(store, user, id)}; });
     return {results, coverage:{scope_ids:ids, registered_items_only:true}};
   }
-  if (method !== 'GET' || !['wiki-source', 'knowledge-status'].includes(path)) return;
+  if (method !== 'GET' || !['wiki-source', 'wiki-pages', 'knowledge-status'].includes(path)) return;
   const id = scope();
   authorize(id);
   if (path === 'wiki-source') {
     return store.knowledge ? {mode:'current', wiki:currentWiki(store.knowledge, id)} : {mode:'legacy'};
+  }
+  if (path === 'wiki-pages') {
+    const pages = await listScopeWiki(store, knowledge, user, id);
+    authorize(id);
+    return pages;
   }
   return knowledgeStatus(store, knowledge, id);
 }
@@ -202,4 +218,53 @@ async function wikiResults(store, user, ids, query) {
   return {...(updating.length ? {updating_scope_ids: updating} : {}), pages: pages.map(({title, text, sources}) => ({
     title, text, sources: sources.map(({id, project_id, version}) => ({id, project_id, version})),
   }))};
+}
+
+function importDocumentRecords(store, knowledge, user, scopeId, input) {
+  if (typeof input.idempotency_key !== 'string' || !input.idempotency_key.trim() || input.idempotency_key.length > 128) {
+    throw fail('请提供1—128字符的幂等标识');
+  }
+  let chunkTexts;
+  if (Array.isArray(input.chunks)) {
+    if (!input.chunks.length || input.chunks.length > MAX_CHUNKS_PER_IMPORT) {
+      throw fail(`分段数量须为 1—${MAX_CHUNKS_PER_IMPORT}`);
+    }
+    chunkTexts = input.chunks.map(chunk => typeof chunk === 'string' ? chunk : chunk?.text);
+    for (const txt of chunkTexts) {
+      if (typeof txt !== 'string' || !txt.trim() || txt.length > 20000) {
+        throw fail('每节正文须为 1—20000 字符');
+      }
+    }
+  } else if (typeof input.text === 'string' && input.text.trim()) {
+    chunkTexts = splitDocumentChunks(input.text, {
+      title: typeof input.title === 'string' ? input.title : '',
+      filename: typeof input.filename === 'string' ? input.filename : '',
+    }).map(c => c.text);
+  } else {
+    throw fail('请提供要导入的正文或分段内容');
+  }
+
+  const total = chunkTexts.length;
+  const records = chunkTexts.map((text, idx) => {
+    const idempotency = deriveChunkIdempotencyKey(input.idempotency_key, idx + 1, total);
+    const saved = store.add(user, scopeId, {
+      text,
+      changes: [],
+      occurred_at: input.occurred_at,
+      idempotency,
+    });
+    return {
+      id: saved.id,
+      version: saved.version,
+      occurred_at: saved.occurred_at,
+      recorded_at: saved.recorded_at,
+      char_count: text.length,
+    };
+  });
+  return {
+    scope_id: scopeId,
+    created_count: records.length,
+    records,
+    knowledge_updating: knowledge?.pending(scopeId) ?? false,
+  };
 }
