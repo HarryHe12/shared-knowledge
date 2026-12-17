@@ -309,4 +309,112 @@ export class CurrentKnowledge {
       coverage: {status: pending ? 'updating' : 'current', total_records: rows.length, returned: records.length, limit, exhaustive: false},
       meaning: pending ? UPDATE_MESSAGE : '返回当前生效事实和原始来源编号。'};
   }
+
+  /**
+   * Unified tag-filtered current-knowledge search strictly over pre-authorized record IDs.
+   * Security invariant: effectiveFacts and factless raw fallbacks NEVER touch records outside authorizedIds.
+   */
+  async searchAuthorized(view, user, authorizedIds, input, {limit, strategy, depth, options, accessScopeFingerprint = 'unified', epochCheck}) {
+    const date = lookupDay(input.query, input.as_of, knowledgeDay(this.now()));
+    if (!authorizedIds.length) {
+      return {
+        records: [],
+        retrieval: {mode: 'current-knowledge', strategy, ranking: strategy, as_of: date, anchors: []},
+        coverage: {status: 'current', total_records: 0, returned: 0, limit, exhaustive: false},
+        meaning: '按当前账号权限标签统一召回生效知识；零命中不证明全库无记录。',
+      };
+    }
+
+    const chunkSize = 500;
+    let pendingCount = 0;
+    const factRows = [];
+    const doneMeta = [];
+    const recordsWithFacts = new Set();
+
+    for (let i = 0; i < authorizedIds.length; i += chunkSize) {
+      const chunk = authorizedIds.slice(i, i + chunkSize);
+      const ph = chunk.map(() => '?').join(',');
+      pendingCount += this.db.prepare(`
+        SELECT COUNT(*) AS c FROM knowledge_records k ${sources}
+        WHERE r.id IN (${ph}) AND k.done=0 AND ${active}
+      `).get(...chunk).c;
+
+      const fRows = this.db.prepare(`
+        SELECT f.*, k.record_id
+        FROM knowledge_facts f JOIN knowledge_records k USING(seq) ${sources}
+        WHERE r.id IN (${ph}) AND k.done=1 AND ${active} AND f.item_id IS NULL
+          AND (f.starts_on IS NULL OR f.starts_on<=?) AND (f.ends_on IS NULL OR f.ends_on>=?)
+        ORDER BY f.seq DESC, f.ordinal DESC
+      `).all(...chunk, date, date);
+      factRows.push(...fRows);
+
+      // Identify records that ever produced any fact (even if later superseded) so superseded facts never resurrect
+      for (const row of this.db.prepare(`
+        SELECT DISTINCT k.record_id
+        FROM knowledge_facts f JOIN knowledge_records k USING(seq)
+        WHERE k.record_id IN (${ph})
+      `).all(...chunk)) {
+        recordsWithFacts.add(row.record_id);
+      }
+
+      const metaRows = this.db.prepare(`
+        SELECT r.id, r.project_id, r.author_id, r.occurred_at, r.recorded_at, r.text, k.seq AS "order",
+          u.name AS author, COALESCE(l.version, 1) AS version
+        FROM knowledge_records k ${sources} JOIN users u ON u.id=r.author_id
+        WHERE r.id IN (${ph}) AND k.done=1 AND ${active}
+      `).all(...chunk);
+      doneMeta.push(...metaRows);
+    }
+
+    factRows.sort((a, b) => b.seq - a.seq || b.ordinal - a.ordinal);
+    const activeEntries = effectiveFacts(factRows)
+      .sort((a, b) => a.key.localeCompare(b.key))
+      .map(row => ({id: row.record_id, subject: row.subject, text: factLine(row)}));
+
+    const byIdText = new Map();
+    for (const entry of activeEntries) {
+      const group = byIdText.get(entry.id) ?? [];
+      byIdText.set(entry.id, group.concat(entry.text));
+    }
+
+    // Build searchable candidate rows:
+    // - Records with active effective facts -> their effective fact lines
+    // - Done records that never produced any structured fact (e.g. pure SOP/narrative) -> their original text
+    const rows = [];
+    for (const meta of doneMeta) {
+      if (byIdText.has(meta.id)) {
+        rows.push({...meta, text: byIdText.get(meta.id).join('\n')});
+      } else if (!recordsWithFacts.has(meta.id)) {
+        rows.push(meta);
+      }
+    }
+
+    const sandboxedView = Object.create(view);
+    sandboxedView.access = () => true;
+    sandboxedView.records = () => rows;
+    sandboxedView.search = () => ranked(rows, input.query, 40);
+
+    const anchors = anchoredLookup(sandboxedView, user, accessScopeFingerprint, input.query, {depth});
+    const rankedResult = strategy === 'exact'
+      ? {hits: [], mode: 'exact'}
+      : await retrieve(sandboxedView, user, accessScopeFingerprint, input.query, {...options, topK: limit});
+    epochCheck?.();
+
+    const merged = [...new Map([...rankedResult.hits, ...anchors.hits].map(row => [row.id, row])).values()].slice(0, limit);
+    return {
+      records: merged,
+      retrieval: {mode: 'current-knowledge', strategy, ranking: rankedResult.mode, as_of: date, anchors: anchors.anchors},
+      coverage: {
+        status: pendingCount > 0 ? 'updating' : 'current',
+        ...(pendingCount > 0 ? {updating_records: pendingCount} : {}),
+        total_records: rows.length,
+        returned: merged.length,
+        limit,
+        exhaustive: false,
+      },
+      meaning: pendingCount > 0
+        ? '部分已授权记录正在后台整理生效知识，已返回其余最新生效事实。'
+        : '按当前账号权限标签统一召回生效事实和原始来源编号。',
+    };
+  }
 }

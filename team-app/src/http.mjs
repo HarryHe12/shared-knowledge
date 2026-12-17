@@ -16,17 +16,20 @@ import {CurrentKnowledge, setKnowledgeReadMode} from './current-knowledge.mjs';
 import {startKnowledgeWorkers} from './knowledge-wiki.mjs';
 import {geminiOAuth} from './gemini-oauth.mjs';
 import {mcpHttp} from './mcp.mjs';
+import {TagService} from './tags.mjs';
 
 function createChannelServices(store, model, auth, groupFetch) {
  const channels = new Channels(store, auth);
+ const tags = new TagService(store, auth, channels);
+ store.tags = tags;
  const chat = new ChatService(store, model, auth);
  const groupSearch = new WeComGroupSearch(store, channels, chat, groupFetch);
- return {channels, chat, groupSearch};
+ return {channels, tags, chat, groupSearch};
 }
 
 export function createKnowledgeServer(store, model, project, {authRequired = true, legacyAsk = false, allowLegacyTokens = false, currentKnowledge = false, geminiUrl = process.env.TEAM_GEMINI_OAUTH === '1' ? process.env.TEAM_PUBLIC_URL : null, groupFetch} = {}) {
  const auth=new Auth(store,project),defaultProject=project;
- const {channels, chat, groupSearch} = createChannelServices(store, model, auth, groupFetch);
+ const {channels, tags, chat, groupSearch} = createChannelServices(store, model, auth, groupFetch);
  const onboarding=new Onboarding(store,auth);
  const gemini=geminiOAuth(auth, authRequired ? geminiUrl : null);
  const attempts=new Map();
@@ -42,7 +45,7 @@ export function createKnowledgeServer(store, model, project, {authRequired = tru
    const url=new URL(req.url,'http://localhost');
    if(req.method==='GET'&&['/account','/admin','/organization','/join','/approvals','/kb'].includes(url.pathname)){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",'Referrer-Policy':'no-referrer'});return res.end(['/join','/approvals'].includes(url.pathname)?OnboardingPage:url.pathname==='/organization'?organizationPage:url.pathname==='/kb'?kbPage:authPage);}
    if(await gemini?.handle(req,res,url,send))return;
-   if(await mcpHttp({req,res,url,send,store,auth,channels,chat,knowledge,gemini}))return;
+   if(await mcpHttp({req,res,url,send,store,auth,channels,tags,chat,knowledge,gemini}))return;
    if(!url.pathname.startsWith('/api/'))return send(404,{error:'请使用 Skill 或 /account'});
    let project=defaultProject;
    const bearer=(req.headers.authorization??'').replace(/^Bearer /,'');
@@ -75,7 +78,7 @@ export function createKnowledgeServer(store, model, project, {authRequired = tru
     const rate=attempts.get(key)??{count:0,until:now+60000};if(rate.until<now){rate.count=0;rate.until=now+60000;}rate.count++;attempts.set(key,rate);
     if(rate.count>60)return send(429,{error:'操作过于频繁，请稍后重试'});
    }
-   if(await versionedHttp({req,url,input,send,store,model,auth,channels,chat,onboarding,bearer,cookie,sessionUser,knowledge,groupSearch}))return;
+   if(await versionedHttp({req,url,input,send,store,model,auth,channels,tags,chat,onboarding,bearer,cookie,sessionUser,knowledge,groupSearch}))return;
    if(url.pathname.startsWith('/api/auth/')){
     const action=url.pathname.slice(10);
     if(req.method==='POST'&&['register','login','device-start','device-poll'].includes(action)){

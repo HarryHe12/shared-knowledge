@@ -89,7 +89,7 @@ export async function listScopeWiki(store, knowledge, user, scope, directory = p
 }
 
 async function refreshWiki(knowledge, directory, published, logger) {
-  const scopes = knowledge.db.prepare('SELECT id FROM projects ORDER BY id').all();
+  const scopes = knowledge.db.prepare("SELECT id FROM projects WHERE id <> '__unified__' ORDER BY id").all();
   for (const {id} of scopes) {
     if (!knowledge.isActive(id)) continue;
     try {

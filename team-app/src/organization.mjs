@@ -290,6 +290,9 @@ export class Organization {
     if (!active) {
       this.db.prepare('DELETE FROM org_assignments WHERE tenant_id=? AND user_id=?').run(input.tenant_id, input.user_id);
       this.db.prepare('DELETE FROM scope_grants WHERE user_id=? AND scope_id IN (SELECT scope_id FROM org_scopes WHERE tenant_id=?)').run(input.user_id, input.tenant_id);
+      if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='kb_user_tag_grants'").get()) {
+        this.db.prepare('DELETE FROM kb_user_tag_grants WHERE user_id=? AND tag_id IN (SELECT id FROM kb_access_tags WHERE tenant_id=?)').run(input.user_id, input.tenant_id);
+      }
       this.db.prepare('DELETE FROM members WHERE user_id=? AND project_id IN (SELECT scope_id FROM org_scopes WHERE tenant_id=?)').run(input.user_id, input.tenant_id);
       this.revokeChannelSessions(input.user_id, input.tenant_id);
     }
