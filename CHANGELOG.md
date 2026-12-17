@@ -1,5 +1,12 @@
 # Changelog
 
+## v3.15.0 (2026-12-17)
+
+- 新增网页版知识库工作台（`GET /kb`，登录后从 `/account` 和 `/organization` 可直达），复用现有员工会话与范围权限：
+  - **原始文档浏览与管理**：按授权范围倒序分页查看文档（`GET /api/v1/records?order=desc`）、全文检索、查看修订历史，作者本人可在线更正或撤回记录。
+  - **Wiki 整理稿查看与原文溯源**：新增 `GET /api/v1/wiki-pages?scope_id=...`，兼容生效知识模式与预编译 Wiki 目录，展示整理状态并在页面内点击 `[^短ID]` 脚标直接展开来源摘要或跳转完整原文。
+  - **文件上传与文本直录**：新增本地零外发文档解析模块（`team-app/src/document-import.mjs`）及 `POST /api/v1/documents/parse`、`POST /api/v1/documents/import` 接口，支持 `.md`、`.txt`、`.csv`、`.docx`、`.xlsx` 与文字版 `.pdf`（单文件最大 10 MB），入库前可预览正文并在超过单条 20,000 字符上限时按章节自动分段幂等写入。
+
 ## v3.14.1 (2026-12-17)
 
 - 修复生效知识模式下，经营数据/历史统计事实被模型误标 `starts_on`/`ends_on` 导致次日检索不到的问题：明确 `from`/`through` 仅用于临时规则与排期，并对带 `sync-doc-key` 标记的滚动同步台账自动保留日期到 `qualifier` 并置空生效期区间，确保日/月经营指标持续可查直至下次同步更新。
