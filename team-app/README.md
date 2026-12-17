@@ -113,6 +113,16 @@ node team-app/scripts/knowledge.mjs state
 
 员工在浏览器确认本人设备后，`--wait` 自动领取凭证并记住默认范围；凭证保存在 macOS 钥匙串或 Windows 凭据管理器，不在配置文件或命令参数中；Linux 自动凭据适配尚未实现。Agent 名称和应用密钥不能赋予员工权限。`search-all` 自动汇总当前员工在公司内的已授权范围，`chat-save` 通过统一对话接口按关键词和岗位自动推导可写范围保存；也可通过 `use-scope --scope '<范围ID>'` 固定单范围操作。如需对接远程 MCP 客户端（如腾讯 WorkBuddy），见下方「远程 MCP 接入」。
 
+### Gemini 网页端只读接入
+
+服务端启用 HTTPS 的 `TEAM_PUBLIC_URL` 和 `TEAM_GEMINI_OAUTH=1`，反向代理须转发 `/.well-known/`、`/oauth/`、`/api/auth/` 和 `/mcp/gemini`。默认关闭，免鉴权验证模式不可启用。服务启动时自动创建授权相关表。
+
+1. 在 [Gemini 连接器](https://gemini.google.com/customize/connectors) 中选择 Create custom app，填写 `https://kb.example.test/mcp/gemini`，将示例域名换成实际域名。客户端自动注册，凭据字段留空。若没有入口，检查 [Google 的账号和地区要求](https://support.google.com/gemini/answer/17209137)。
+2. 核对域名及数据共享提示，在知识服务页面登录已获批的员工账号，查看可读范围并确认。只接受自己刚从 Gemini 发起的授权请求。
+3. 在对话框输入 `@` 选择该连接器，尝试“查询冷柜维修进展，并列出来源和时间”。可查询授权范围、知识、事项、Wiki 和原文。查询结果会发送给 Google，注意公司对外部模型的资料使用规定。
+
+专用接口支持 MCP 2025-11-25、OAuth 授权码和 S256 PKCE。访问令牌有效期一小时，刷新后旧令牌失效。设备会话空闲 30 天或最长 90 天后须重新授权。在 Gemini 里断开关联，或由管理员在 `/admin` 的「已登录设备」中撤销「Gemini（只读）」。撤销不能收回已发送的内容。原有 `/mcp` 凭据和 Gemini 令牌不能互用。
+
 ### 远程 MCP 接入（WorkBuddy）
 
 知识服务在现有 HTTP 端口上挂载标准 **MCP Streamable HTTP** 端点 `POST /mcp`（JSON-RPC 2.0，支持协议版本 `2025-03-26` 与 `2024-11-05`），通过 `Authorization: Bearer <token>` 复用现有员工会话与范围权限，**不暴露** `/admin` 或 `/onboarding` 等管理接口。

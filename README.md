@@ -4,6 +4,8 @@
 
 ## 功能
 
+- [Gemini 网页端只读接入](team-app/README.md#gemini-网页端只读接入)支持用员工账号授权、跨范围检索、查事项和核对原文。Gemini 不能保存资料或操作管理后台。
+
 - 远程 MCP 服务端接口（Streamable HTTP `POST /mcp`）：支持 WorkBuddy 等远程 MCP 客户端通过 `Authorization: Bearer <token>` 接入，提供跨范围检索、有价值业务经验沉淀（内置个人记忆与团队知识边界指引）、事项状态、Wiki 补查与原文展开，复用现有员工会话和权限体系且不暴露管理后台。[配置远程 MCP 接入](team-app/README.md#远程-mcp-接入workbuddy)
 
 - 企微内部群可在普通模式机器人里添加「业务知识查询」API 插件。成员 @ 机器人提问后，知识服务按登记成员共有的可读范围检索，带来源的答案定向发送到配置的测试群。[配置群知识查询](team-app/README.md#企微内部群知识查询)
