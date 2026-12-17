@@ -279,8 +279,11 @@ const response = await kb.sendMessage(conversation.id, {
 | `POST conversations/:id/delete` | 删除对话、请求及消息，保留已入库来源 |
 | `POST search` / `POST state` | 证据检索 / 已确认事项状态 |
 | `POST wiki` | 在获准范围内补查 Wiki，返回页面及原文版本 |
+| `GET wiki-pages?scope_id=...` | 列出获准范围全部已编译/生效 Wiki 主题页及解析后的原文出处 |
 | `GET knowledge-status?scope_id=...` | 查看获准范围的历史回填或生效更新状态 |
-| `GET/POST records` | SQL 游标分页读取 / 幂等保存 |
+| `GET/POST records` | SQL 游标分页读取（支持 `order=asc\|desc`） / 幂等保存 |
+| `POST documents/parse` | 本地零外发解析上传文件（`.md`/`.txt`/`.csv`/`.docx`/`.xlsx`/文字版 `.pdf`）并返回预览与分段计划 |
+| `POST documents/import` | 将预览后的文件分段或长文本按幂等键写入获准范围 |
 | `POST get-records` / `POST extract` | 展开有效来源 / 待确认事项草稿 |
 | `POST correct/withdraw/restore/purge` | 作者纠错、撤回、恢复、彻底删除 |
 | `GET record-history?id=...` | 当前范围的记录及修订历史 |
@@ -318,6 +321,14 @@ const response = await kb.sendMessage(conversation.id, {
 保存消息引用原记录，不另复制正文；更正后显示新版本，撤回/删除后不再显示正文。回答在资料或权限版本变化后失效，生命周期操作同步清理活动库内旧派生答案。提问文本保留到个人删除对话；失败/待处理请求可能暂存输入供恢复。收件箱完成/终止时清正文和答复，保留去重元数据。未实现按期限自动清理和批量个人数据导出。
 
 数据库默认 `team-app/.data/team.sqlite`；已有唯一 SQLite 文件沿用，多文件要求 `TEAM_DB`，相对路径以 team-app 为基准。默认项目固定，多旧项目先设 `TEAM_DEFAULT_PROJECT_ID`。升级使用增量建表，不自动合并旧作者。上线前停服务，备份内核库、collector 收件箱及环境配置，并演练恢复；不要在线只拷主 SQLite 文件而遗漏 WAL。
+
+### 网页版知识库工作台
+
+员工在 `/account` 登录后可直接打开 `/kb` 使用网页工作台，所有读写请求与范围展示均实时校验当前员工权限：
+
+- **原始文档**：按授权范围倒序分页浏览已入库文档，支持范围关键词检索、Markdown 渲染阅读、查看修订历史，记录作者可在线更正或撤回。
+- **Wiki 整理稿**：通过 `GET /api/v1/wiki-pages?scope_id=...` 列出当前范围已整理的 Wiki 主题页（生效知识模式下自动跟随最新覆盖；后台整理期间显示更新提示并暂退旧稿），点击每条结论后的 `[^短ID]` 脚标即可展开来源摘要或跳转完整原文。
+- **塞入新知识（文件 / 文本）**：支持拖拽或选择 `.md`、`.txt`、`.csv`、`.docx`、`.xlsx` 与文字版 `.pdf`（单文件最大 10 MB），由服务端本地零外发提取为 Markdown 并展示入库前预览；超过单条 20,000 字符上限时按章节自动拆分为多节关联记录幂等写入。扫描图片版 PDF 暂不支持 OCR，需先转为文字版或直接粘贴文本。生产环境反向代理若需支持最大 10 MB 文件上传，需将 Nginx `client_max_body_size` 调至 `15m` 及以上。
 
 ### Wiki 补查
 
