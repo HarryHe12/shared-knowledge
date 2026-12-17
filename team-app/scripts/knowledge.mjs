@@ -36,10 +36,21 @@ async function lookupAcrossScopes(command, v1, activeScope, values, query) {
   return v1('search', {scope_ids:scopeIds, ...searchParams(values, query)});
 }
 
+function parseCsv(value) {
+  if (!value) return undefined;
+  const list = String(value).split(',').map(s => s.trim()).filter(Boolean);
+  return list.length ? list : undefined;
+}
+
 function searchParams(values, query) {
+  const accessTags = parseCsv(values['access-tags']);
+  const topicTags = parseCsv(values['topic-tags']);
   return {query, ...(values.limit ? {limit:Number(values.limit)} : {}),
     ...(values.depth ? {depth:Number(values.depth)} : {}), ...(values.strategy ? {strategy:values.strategy} : {}),
-    ...(values['as-of'] ? {as_of:values['as-of']} : {})};
+    ...(values['as-of'] ? {as_of:values['as-of']} : {}),
+    ...(accessTags ? {access_tags:accessTags} : {}),
+    ...(topicTags ? {topic_tags:topicTags} : {}),
+    ...(values['topic-match'] ? {topic_match:values['topic-match']} : {})};
 }
 
 export async function run(args=process.argv.slice(2),env=process.env,deps={}){
@@ -52,10 +63,10 @@ export async function run(args=process.argv.slice(2),env=process.env,deps={}){
  const platform=deps.platform??process.platform;
  const {values,positionals}=parseArgs({args,allowPositionals:true,options:{
   scope:{type:'string'},id:{type:'string'},version:{type:'string'},query:{type:'string'},ids:{type:'string'},limit:{type:'string'},depth:{type:'string'},strategy:{type:'string'},url:{type:'string'},'token-file':{type:'string'},file:{type:'string'},text:{type:'string'},question:{type:'string'},reply:{type:'string'},
-  'clarification-id':{type:'string'},item:{type:'string'},'changes-file':{type:'string'},'occurred-at':{type:'string'},'as-of':{type:'string'},idempotency:{type:'string'},wait:{type:'boolean'},all:{type:'boolean'},
+  'clarification-id':{type:'string'},item:{type:'string'},'changes-file':{type:'string'},'occurred-at':{type:'string'},'as-of':{type:'string'},idempotency:{type:'string'},'access-tags':{type:'string'},'topic-tags':{type:'string'},'topic-match':{type:'string'},wait:{type:'boolean'},all:{type:'boolean'},
  }});
  const [command]=positionals;
- if(!command||command==='help'){log('knowledge.mjs login [--url URL] [--wait]|whoami|use-scope --scope ID|logout|search-all --query TEXT [--limit 15]|wiki --query TEXT [--scope ID]|chat-save (--text TEXT|--file FILE) [--idempotency KEY]|records|items|snapshot|timeline --item ID|save (--file FILE|--text TEXT) [--changes-file FILE] [--idempotency KEY]|extract (--file FILE|--text TEXT)|search --query TEXT [--all] [--strategy hybrid|exact] [--limit 15] [--depth 1]|get --ids ID,ID|state|history --id ID|correct --id ID --version N (--file FILE|--text TEXT) [--changes-file FILE]|withdraw|restore|purge --id ID --version N');return;}
+ if(!command||command==='help'){log('knowledge.mjs login [--url URL] [--wait]|whoami|tags|use-scope --scope ID|logout|search-all --query TEXT [--access-tags T1,T2] [--topic-tags B1,B2] [--limit 15]|wiki --query TEXT [--scope ID]|chat-save (--text TEXT|--file FILE) [--idempotency KEY]|retag --id ID [--access-tags T1,T2] [--topic-tags B1,B2]|records|items|snapshot|timeline --item ID|save (--file FILE|--text TEXT) [--access-tags T1] [--topic-tags B1] [--changes-file FILE] [--idempotency KEY]|extract (--file FILE|--text TEXT)|search --query TEXT [--all] [--access-tags T1] [--topic-tags B1] [--strategy hybrid|exact] [--limit 15] [--depth 1]|get --ids ID,ID|state|history --id ID|correct --id ID --version N (--file FILE|--text TEXT) [--changes-file FILE]|withdraw|restore|purge --id ID --version N');return;}
  const saved=await readProfile();
  const url=new URL(values.url??env.TEAM_KB_URL??saved.url??'http://127.0.0.1:5181');
  if(url.username||url.password)throw new Error('服务地址不可包含凭证');
@@ -128,8 +139,21 @@ export async function run(args=process.argv.slice(2),env=process.env,deps={}){
   return readFile(required('file'),'utf8');
  };
  let result;
- if(command==='wiki'||command==='search-all'||(command==='search'&&values.all)){
-  result=await lookupAcrossScopes(command, v1, activeScope, values, required('query'));
+ if(command==='tags'){
+  result=await v1('tags');
+ }else if(command==='retag'){
+  const body={id:required('id')};
+  const accessTags=parseCsv(values['access-tags']);
+  const topicTags=values['topic-tags']!==undefined?(parseCsv(values['topic-tags'])??[]):undefined;
+  if(accessTags)body.access_tags=accessTags;
+  if(topicTags!==undefined)body.topic_tags=topicTags;
+  result=await v1('records/tags',body);
+ }else if(command==='wiki'||command==='search-all'||(command==='search'&&(values.all||values['access-tags']||values['topic-tags']))){
+  if(command==='wiki'){
+   result=await lookupAcrossScopes(command, v1, activeScope, values, required('query'));
+  }else{
+   result=await v1('search', searchParams(values, required('query')));
+  }
  }else if(command==='chat-save'){
   const text=await readBodyText();
   const me=await v1('me');
@@ -177,6 +201,19 @@ export async function run(args=process.argv.slice(2),env=process.env,deps={}){
    body.changes=values['changes-file']?JSON.parse(await readFile(values['changes-file'],'utf8')):[];
    if(values['occurred-at'])body.occurred_at=values['occurred-at'];
    if(values.idempotency)body.idempotency=values.idempotency;
+   const accessTags=parseCsv(values['access-tags']);
+   const topicTags=parseCsv(values['topic-tags']);
+   if(accessTags||topicTags){
+    result=await v1('records',{
+     ...body,
+     idempotency_key:values.idempotency??('cli-save:'+randomUUID()),
+     ...(accessTags?{access_tags:accessTags}:{}),
+     ...(topicTags?{topic_tags:topicTags}:{}),
+     ...(values.scope?{scope_id:values.scope}:{}),
+    });
+    log(JSON.stringify(result,null,2));
+    return result;
+   }
   }
   result=await request(command==='save'?'records':'extract',body);
  }else throw new Error('未知命令；运行 help 查看用法');

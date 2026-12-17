@@ -7,15 +7,17 @@ export function setup(db){db.exec(`
  CREATE TABLE IF NOT EXISTS record_revisions(record_id TEXT NOT NULL,version INTEGER NOT NULL,snapshot TEXT NOT NULL,changed_at TEXT NOT NULL,action TEXT NOT NULL,PRIMARY KEY(record_id,version));
  CREATE TABLE IF NOT EXISTS erased_writes(author_id TEXT NOT NULL,key_hash TEXT NOT NULL,PRIMARY KEY(author_id,key_hash));
  `);}
-export function history(store,user,project,id){
- store.access(user,project);
+export function history(store,user,project,id,options={}){
+ if(!options.skipScopeCheck)store.access(user,project);
  const record=store.db.prepare('SELECT * FROM records WHERE id=? AND project_id=?').get(id,project);
  if(!record)throw fail('记录不存在或不可访问',404);
  return {record:{...record,version:1,deleted:0,...store.db.prepare('SELECT version,deleted FROM record_lifecycle WHERE record_id=?').get(id)},revisions:store.db.prepare('SELECT * FROM record_revisions WHERE record_id=? ORDER BY version').all(id).map(r=>({...r,snapshot:JSON.parse(r.snapshot)}))};
 }
-export function mutate(store,user,project,input,action,hash){
- store.access(user,project);
- if(store.organization?.isManaged(project))store.organization.authorize(user,project,true);
+export function mutate(store,user,project,input,action,hash,options={}){
+ if(!options.skipScopeCheck){
+  store.access(user,project);
+  if(store.organization?.isManaged(project))store.organization.authorize(user,project,true);
+ }
  if(typeof input.id!=='string'||!Number.isInteger(input.version)||input.version<1)throw fail('需要记录id和当前version');
  const db=store.db;db.exec('BEGIN IMMEDIATE');
  try{
@@ -39,6 +41,10 @@ export function mutate(store,user,project,input,action,hash){
   db.prepare('DELETE FROM record_revisions WHERE record_id=?').run(record.id);
   db.prepare('DELETE FROM record_lifecycle WHERE record_id=?').run(record.id);
   db.prepare('DELETE FROM record_search WHERE id=?').run(record.id);
+  if(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='record_access_tags'").get()){
+   db.prepare('DELETE FROM record_access_tags WHERE record_id=?').run(record.id);
+   db.prepare('DELETE FROM record_topic_tags WHERE record_id=?').run(record.id);
+  }
   db.prepare('DELETE FROM records WHERE id=?').run(record.id);
   db.prepare('DELETE FROM items WHERE project_id=? AND NOT EXISTS(SELECT 1 FROM events WHERE item_id=items.id)').run(project);
  }else{

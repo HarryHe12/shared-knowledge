@@ -2,24 +2,25 @@ import {randomUUID} from 'node:crypto';
 import {searchRecords, getRecords, getState} from './evidence.mjs';
 import {lookupWiki} from './wiki.mjs';
 import {suggestScope} from './scope-suggest.mjs';
+import {searchUnified} from './unified-search.mjs';
 
 const SUPPORTED_PROTOCOLS = ['2025-03-26', '2024-11-05'];
 const SERVER_INFO = {name: 'shared-knowledge', version: '1.0.0'};
 const MAX_BODY_BYTES = 100000;
 
 export const MCP_INSTRUCTIONS = [
-  '这是团队共享业务知识库（shared-knowledge），支持多门店/多范围检索、生效知识动态覆盖与原文溯源。',
+  '这是团队统一共享业务知识库（shared-knowledge），采用“单库统一存储 + 双层标签（权限标签控制召回、业务标签做主题过滤）”架构，支持生效知识动态覆盖与原文溯源。',
   '【个人记忆 vs 团队知识库边界】',
   '- 个人偏好、回复习惯、日常寒暄闲聊、情绪吐槽、一次性碎碎念、尚未定论的猜测以及提问本身，交给宿主 Agent 自身长期记忆处理，不要调用 knowledge_save。',
   '- 仅当对话中出现对门店或团队有复用价值的业务洞察、实操经验/避坑总结、业务规则/价格/时间变更、重要决策、工作进展或交接事项时，才调用 knowledge_save 沉淀。',
-  '【保存时机】不要每说一句就存；等一段讨论形成明确可复用的经验、洞察、结论或有效进展时，提炼包含门店、对象、时间的清晰正文后保存，并在回复中简短告知已记入团队知识库及落点。',
-  '【检索规范】回答业务问题前先调用 knowledge_search 跨授权范围检索；查已登记事项状态用 knowledge_state；原始证据不足时用 knowledge_wiki 补查；需核对完整细节时用 knowledge_get_records。回答自然带出作者与时间；检索非穷尽，零命中不代表全库无记录。',
+  '【保存时机】不要每说一句就存；等一段讨论形成明确可复用的经验、洞察、结论或有效进展时，提炼包含门店、对象、时间的清晰正文后保存，可同时附带 access_tags（权限标签）与 topic_tags（业务分类标签），并在回复中简短告知已记入团队知识库及标签落点。',
+  '【检索规范】回答业务问题前先调用 knowledge_search：默认在当前账号有权访问的全部权限标签内统一召回排序，可按 access_tags 或 topic_tags 进一步筛选；查已登记事项状态用 knowledge_state；原始证据不足时用 knowledge_wiki 补查；需核对完整细节时用 knowledge_get_records。回答自然带出作者与时间；检索非穷尽，零命中不代表全库无记录。',
 ].join('\n');
 
 const TOOLS = [
   {
     name: 'knowledge_scopes',
-    description: '查看当前账号身份、知识库读取模式及全部已授权的知识范围（含范围 ID、名称、读写权限及更新状态）。',
+    description: '查看当前账号身份、知识库读取模式、全部已授权的权限标签（access_tags）、可见业务分类标签（topic_tags）及知识范围状态。',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -28,15 +29,30 @@ const TOOLS = [
   },
   {
     name: 'knowledge_search',
-    description: '在已授权范围内检索团队知识与原文证据，自动返回生效知识最新版本（旧事实已被新记录动态覆盖）。未传 scope_ids 时默认跨当前公司全部已授权范围检索。',
+    description: '在统一知识库内按当前账号权限标签统一召回团队知识与原文证据，自动返回生效知识最新版本（旧事实已被新记录动态覆盖）。支持按 access_tags（权限标签）和 topic_tags（业务分类标签）筛选，默认跨全部已授权权限标签统一排序返回。',
     inputSchema: {
       type: 'object',
       properties: {
         query: {type: 'string', description: '检索关键词或问题（1—2000 字符）'},
+        access_tags: {
+          type: 'array',
+          items: {type: 'string'},
+          description: '可选，限定在当前账号有权的指定权限标签（标签 ID 或精确名称，1—20 个）内召回；不传则覆盖全部已授权权限标签',
+        },
+        topic_tags: {
+          type: 'array',
+          items: {type: 'string'},
+          description: '可选，按业务分类标签过滤（如 ["经营日报", "客诉", "研发"]，1—20 个），不影响权限边界',
+        },
+        topic_match: {
+          type: 'string',
+          enum: ['any', 'all'],
+          description: '可选，多个 topic_tags 的匹配方式：any（默认，命中任意一个）或 all（同时命中全部）',
+        },
         scope_ids: {
           type: 'array',
           items: {type: 'string'},
-          description: '可选，限定检索的知识范围 ID 列表（1—40 个，须同公司）；不传则自动检索全部已授权范围',
+          description: '可选（兼容参数），限定检索的旧知识范围 ID 列表（1—40 个，须同公司）',
         },
         as_of: {type: 'string', description: '可选，按指定生效日期查询（YYYY-MM-DD）'},
         strategy: {type: 'string', enum: ['hybrid', 'exact'], description: '检索策略：hybrid（默认混合检索）或 exact（精确引用展开）'},
@@ -50,16 +66,26 @@ const TOOLS = [
   {
     name: 'knowledge_save',
     description: [
-      '将对门店或团队有复用价值的业务知识沉淀到团队共享知识库（支持生效知识自动提取与动态覆盖）。',
+      '将对门店或团队有复用价值的业务知识沉淀到统一团队知识库（支持生效知识自动提取、权限标签控制与业务标签归类）。',
       '【何时调用】仅当员工分享了业务洞察、门店实操经验/避坑总结、业务规则/价格/时间变更、重要决策、工作进展或交接事项，且已形成明确结论时调用。',
       '【何时不要调用】个人偏好/回复风格、寒暄闲聊、情绪吐槽、一次性碎碎念、未定论猜测、提问本身均不要存入，交给 Agent 自身长期记忆即可。',
-      '未传 scope_id 时，服务端按门店/品牌关键词与岗位自动推导落点范围并返回落点名称。',
+      '支持传入 access_tags（权限标签，决定谁能召回）和 topic_tags（业务分类标签）；未传 access_tags 和 scope_id 时自动推导合适落点，绝不自动选中高管/机密标签。',
     ].join('\n'),
     inputSchema: {
       type: 'object',
       properties: {
         text: {type: 'string', description: '要沉淀的业务知识正文（1—20000 字符，建议包含门店、对象、时间与具体结论/经验）'},
-        scope_id: {type: 'string', description: '可选，明确指定写入的知识范围 ID；不传则自动推导合适范围'},
+        access_tags: {
+          type: 'array',
+          items: {type: 'string'},
+          description: '可选，写入记录的权限标签列表（标签 ID 或名称，1—20 个，须具备写权限）',
+        },
+        topic_tags: {
+          type: 'array',
+          items: {type: 'string'},
+          description: '可选，记录的业务分类标签（如 ["经营日报", "一店", "SOP"]，最多 20 个）',
+        },
+        scope_id: {type: 'string', description: '可选（兼容参数），明确指定写入的知识范围 ID；未传时自动推导'},
         occurred_at: {type: 'string', description: '可选，业务发生时间（ISO 8601 格式，如 2026-12-16T10:00:00+08:00）'},
         idempotency_key: {type: 'string', description: '可选，1—128 字符幂等键，重试同一次保存时复用以防重复入库'},
       },
@@ -101,18 +127,18 @@ const TOOLS = [
   },
   {
     name: 'knowledge_get_records',
-    description: '按记录 ID 列表展开指定范围内的完整原文记录，用于核查引用细节。',
+    description: '按记录 ID 列表展开完整原文记录，用于核查引用细节。支持跨统一库按当前权限标签自动鉴权展开，scope_id 可省略。',
     inputSchema: {
       type: 'object',
       properties: {
-        scope_id: {type: 'string', description: '记录所属的知识范围 ID'},
+        scope_id: {type: 'string', description: '可选（兼容参数），记录所属的知识范围 ID'},
         ids: {
           type: 'array',
           items: {type: 'string'},
           description: '要读取的记录 ID 列表（1—40 个）',
         },
       },
-      required: ['scope_id', 'ids'],
+      required: ['ids'],
       additionalProperties: false,
     },
   },
@@ -285,10 +311,10 @@ function userAssignments(db, userId, candidates) {
     : db.prepare('SELECT * FROM org_assignments WHERE user_id=?').all(userId);
 }
 
-async function runTool(name, rawArgs, {store, auth, chat, knowledge, principal}) {
+async function runTool(name, rawArgs, {store, auth, tags, chat, knowledge, principal}) {
   const args = rawArgs === undefined ? {} : rawArgs;
   if (!isObject(args)) throw fail('工具参数须为对象');
-  const {user} = principal.current();
+  const {user, channel} = principal.current();
 
   if (name === 'knowledge_scopes') {
     const mode = store.knowledge ? 'current' : knowledge ? 'backfill' : 'legacy';
@@ -297,9 +323,14 @@ async function runTool(name, rawArgs, {store, auth, chat, knowledge, principal})
       ...(principal.readOnly ? {role: 'reader'} : {}),
       ...(knowledge ? {updating: knowledge.pending(scope.id)} : {}),
     }));
+    const accessTags = tags ? tags.userTags(user, {channel, readOnly: principal.readOnly}) : [];
+    const topicTags = tags ? tags.visibleTopicTags(user, {channel, readOnly: principal.readOnly}) : [];
     return {
       user: {id: user.id, name: user.name, status: user.status},
       mode,
+      unified: Boolean(tags),
+      access_tags: accessTags,
+      topic_tags: topicTags,
       scopes,
     };
   }
@@ -307,6 +338,23 @@ async function runTool(name, rawArgs, {store, auth, chat, knowledge, principal})
   if (name === 'knowledge_search') {
     if (typeof args.query !== 'string' || !args.query.trim() || args.query.length > 2000) {
       throw fail('query 须为 1—2000 字符');
+    }
+    const useUnified = Boolean(tags) && (
+      args.access_tags !== undefined ||
+      args.topic_tags !== undefined ||
+      args.scope_ids === undefined
+    );
+    if (useUnified) {
+      const unified = await searchUnified(store, tags, user, args, {channel, readOnly: principal.readOnly});
+      return {
+        ...unified,
+        results: [{
+          query: unified.query,
+          records: unified.records,
+          retrieval: unified.retrieval,
+          coverage: unified.coverage,
+        }],
+      };
     }
     const ids = resolveScopeIds(auth, principal, args.scope_ids);
     const totalLimit = integer(args.limit, 15, 1, 40, 'limit');
@@ -334,6 +382,38 @@ async function runTool(name, rawArgs, {store, auth, chat, knowledge, principal})
     if (typeof args.text !== 'string' || !args.text.trim() || args.text.length > 20000) {
       throw fail('text 须为 1—20000 字符');
     }
+    const idempotency = args.idempotency_key !== undefined
+      ? String(args.idempotency_key).trim()
+      : 'mcp:' + randomUUID();
+    if (!idempotency || idempotency.length > 128) throw fail('idempotency_key 须为 1—128 字符');
+
+    if (tags && args.access_tags !== undefined) {
+      if (principal.readOnly) throw fail('当前连接器为只读模式，不可写入', 403);
+      const record = store.addUnified(user, {
+        text: args.text.trim(),
+        changes: [],
+        idempotency,
+        access_tags: args.access_tags,
+        topic_tags: args.topic_tags,
+        ...(args.occurred_at !== undefined ? {occurred_at: args.occurred_at} : {}),
+      }, {channel});
+      return {
+        saved: true,
+        scope_reason: 'access_tags',
+        knowledge_updating: Boolean(store.knowledge),
+        record: {
+          id: record.id,
+          scope_id: record.project_id,
+          access_tags: record.access_tags,
+          topic_tags: record.topic_tags,
+          author: user.name,
+          version: record.version ?? 1,
+          occurred_at: record.occurred_at,
+          recorded_at: record.recorded_at,
+        },
+      };
+    }
+
     let target, scopeReason;
     if (args.scope_id !== undefined && args.scope_id !== '') {
       if (typeof args.scope_id !== 'string' || !args.scope_id.trim()) throw fail('scope_id 无效');
@@ -345,24 +425,51 @@ async function runTool(name, rawArgs, {store, auth, chat, knowledge, principal})
       scopeReason = 'explicit';
     } else {
       const candidates = writableCandidates(store, auth, principal);
-      if (!candidates.length) throw fail('当前账号没有可自动写入的知识范围', 403);
-      const suggestion = suggestScope(args.text, candidates, {
-        assignments: userAssignments(store.db, user.id, candidates),
-      });
-      target = suggestion.scope;
-      scopeReason = suggestion.reason;
-      principal.authorize(target.id, true);
+      if (candidates.length) {
+        const suggestion = suggestScope(args.text, candidates, {
+          assignments: userAssignments(store.db, user.id, candidates),
+        });
+        target = suggestion.scope;
+        scopeReason = suggestion.reason;
+        principal.authorize(target.id, true);
+      } else if (tags) {
+        if (principal.readOnly) throw fail('当前连接器为只读模式，不可写入', 403);
+        const suggested = tags.suggestAccessTag(user, args.text, {channel});
+        const record = store.addUnified(user, {
+          text: args.text.trim(),
+          changes: [],
+          idempotency,
+          access_tags: [suggested.tag.id],
+          topic_tags: args.topic_tags,
+          ...(args.occurred_at !== undefined ? {occurred_at: args.occurred_at} : {}),
+        }, {channel});
+        return {
+          saved: true,
+          scope_reason: suggested.reason,
+          knowledge_updating: Boolean(store.knowledge),
+          record: {
+            id: record.id,
+            scope_id: record.project_id,
+            access_tags: record.access_tags,
+            topic_tags: record.topic_tags,
+            author: user.name,
+            version: record.version ?? 1,
+            occurred_at: record.occurred_at,
+            recorded_at: record.recorded_at,
+          },
+        };
+      } else {
+        throw fail('当前账号没有可自动写入的知识范围', 403);
+      }
     }
-    const idempotency = args.idempotency_key !== undefined
-      ? String(args.idempotency_key).trim()
-      : 'mcp:' + randomUUID();
-    if (!idempotency || idempotency.length > 128) throw fail('idempotency_key 须为 1—128 字符');
     const record = store.add(user, target.id, {
       text: args.text.trim(),
       changes: [],
       idempotency,
+      ...(args.topic_tags !== undefined ? {topic_tags: args.topic_tags} : {}),
       ...(args.occurred_at !== undefined ? {occurred_at: args.occurred_at} : {}),
     });
+    const recTags = tags ? tags.recordTagsMap([record.id]).get(record.id) : null;
     return {
       saved: true,
       scope_reason: scopeReason,
@@ -371,6 +478,7 @@ async function runTool(name, rawArgs, {store, auth, chat, knowledge, principal})
         id: record.id,
         scope_id: target.id,
         scope_name: target.name,
+        ...(recTags ? {access_tags: recTags.access_tags, topic_tags: recTags.topic_tags} : {}),
         author: user.name,
         version: record.version ?? 1,
         occurred_at: record.occurred_at,
@@ -409,10 +517,18 @@ async function runTool(name, rawArgs, {store, auth, chat, knowledge, principal})
   }
 
   if (name === 'knowledge_get_records') {
-    if (typeof args.scope_id !== 'string' || !args.scope_id.trim()) throw fail('请提供 scope_id');
-    const id = args.scope_id.trim();
-    principal.authorize(id);
-    return getRecords(store, user, id, args.ids);
+    if (typeof args.scope_id === 'string' && args.scope_id.trim()) {
+      const id = args.scope_id.trim();
+      principal.authorize(id);
+      const res = getRecords(store, user, id, args.ids);
+      if (tags && res.records.length) {
+        const map = tags.recordTagsMap(res.records.map(r => r.id));
+        res.records = res.records.map(r => ({...r, ...(map.get(r.id) ?? {access_tags: [], topic_tags: []})}));
+      }
+      return res;
+    }
+    if (!tags) throw fail('请提供 scope_id');
+    return tags.getRecordsByIds(user, args.ids, {channel, readOnly: principal.readOnly});
   }
 
   throw Object.assign(new Error(`未知工具：${name}`), {rpcCode: -32602});
@@ -474,7 +590,7 @@ async function dispatchJsonRpc(message, deps) {
   return hasId ? jsonRpcError(id, -32601, `不支持的方法：${method}`) : null;
 }
 
-export async function mcpHttp({req, res, url, send, store, auth, channels, chat, knowledge, gemini}) {
+export async function mcpHttp({req, res, url, send, store, auth, channels, tags, chat, knowledge, gemini}) {
   const connector = url.pathname === '/mcp/gemini' ? gemini : null;
   if (!connector && url.pathname !== '/mcp' && url.pathname !== '/mcp/') return false;
   if (connector && req.headers.origin && req.headers.origin !== connector.issuer) {
@@ -536,7 +652,7 @@ export async function mcpHttp({req, res, url, send, store, auth, channels, chat,
     return true;
   }
 
-  const deps = {store, auth, chat, knowledge, principal};
+  const deps = {store, auth, tags, chat, knowledge, principal};
   try {
     if (Array.isArray(parsed)) {
       if (!parsed.length || parsed.length > 20) {

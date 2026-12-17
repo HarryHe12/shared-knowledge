@@ -2,6 +2,7 @@ import {lookupWiki} from './wiki.mjs';
 import {searchRecords, getRecords, getState} from './evidence.mjs';
 import {extractDraft} from './extract-draft.mjs';
 import {currentWiki} from './knowledge-wiki.mjs';
+import {searchUnified} from './unified-search.mjs';
 
 const fail = (message, status = 400) => Object.assign(new Error(message), {status});
 const integer = (value, fallback, max) => {
@@ -12,7 +13,7 @@ const integer = (value, fallback, max) => {
 
 // Every client uses the same business API. Channel restrictions apply to raw
 // evidence and history as well as to generated answers, including after awaits.
-export async function versionedHttp({req, url, input, send, store, model, auth, channels, chat, onboarding, bearer, cookie, sessionUser, knowledge, groupSearch}) {
+export async function versionedHttp({req, url, input, send, store, model, auth, channels, tags, chat, onboarding, bearer, cookie, sessionUser, knowledge, groupSearch}) {
   if (!url.pathname.startsWith('/api/v1/')) return false;
   const path = url.pathname.slice('/api/v1/'.length);
   const method = req.method;
@@ -32,9 +33,13 @@ export async function versionedHttp({req, url, input, send, store, model, auth, 
   };
   const context = {app_id: channel?.app.id ?? null, authorize};
   const page = () => ({...Object.fromEntries(url.searchParams), ...(url.searchParams.has('limit') ? {limit: integer(url.searchParams.get('limit'), 30, 100)} : {})});
-  const scope = () => {
+  const optionalScope = () => {
     const id = input.scope_id ?? req.headers['x-knowledge-scope'] ?? url.searchParams.get('scope_id');
-    if (typeof id !== 'string' || !id) throw fail('请选择知识范围');
+    return typeof id === 'string' && id ? id : null;
+  };
+  const scope = () => {
+    const id = optionalScope();
+    if (!id) throw fail('请选择知识范围');
     return id;
   };
   const scopeIds = () => {
@@ -54,7 +59,14 @@ export async function versionedHttp({req, url, input, send, store, model, auth, 
       try { authorize(s.id); return true; } catch { return false; }
     });
     result = {user: {id: user.id, name: user.name, status: user.status}, scopes,
+      ...(tags ? {access_tags: tags.userTags(user, {channel}), topic_tags: tags.visibleTopicTags(user, {channel})} : {}),
       application: channel ? {id: channel.app.id, name: channel.app.name, channel: channel.app.channel} : null};
+  } else if (path === 'tags' && method === 'GET') {
+    current();
+    result = {
+      access_tags: tags ? tags.userTags(user, {channel}) : [],
+      topic_tags: tags ? tags.visibleTopicTags(user, {channel}) : [],
+    };
   } else if (path === 'logout' && method === 'POST') {
     if (channel) channels.revoke(bearer);
     else auth.db.prepare('DELETE FROM auth_sessions WHERE hash=?').run(user.session_hash);
@@ -89,6 +101,9 @@ export async function versionedHttp({req, url, input, send, store, model, auth, 
     } else if (path === 'admin/channels') {
       if (method === 'GET') result = channels.overview(user, url.searchParams.get('tenant_id') || undefined);
       else if (method === 'POST') result = channels.manage(user, input);
+    } else if (path === 'admin/tags' && tags) {
+      if (method === 'GET') result = tags.overview(user, url.searchParams.get('tenant_id') || undefined);
+      else if (method === 'POST') result = tags.manage(user, input);
     }
   } else if (path === 'conversations') {
     if (method === 'POST') result = chat.create(user, input, context);
@@ -103,31 +118,86 @@ export async function versionedHttp({req, url, input, send, store, model, auth, 
     result = chat.request(user, id, requestId, context);
   } else if (/^conversations\/[^/]+\/delete$/.test(path) && method === 'POST') {
     result = chat.remove(user, path.split('/')[1], context);
+  } else if (path === 'records/tags' && method === 'POST' && tags) {
+    current();
+    result = tags.retagRecord(user, input.id, {access_tags: input.access_tags, topic_tags: input.topic_tags}, {channel});
   } else if (path === 'records') {
-    const id = scope();
-    authorize(id, method === 'POST');
-    if (method === 'POST') {
+    const explicitScope = optionalScope();
+    if (method === 'POST' && tags && (input.access_tags !== undefined || !explicitScope)) {
+      current();
       if (typeof input.idempotency_key !== 'string' || !input.idempotency_key.trim() || input.idempotency_key.length > 128) throw fail('请提供1—128字符的幂等标识');
-      result = store.add(user, id, {text: input.text, changes: input.changes ?? [], occurred_at: input.occurred_at, idempotency: input.idempotency_key});
-    }
-    else if (method === 'GET') {
-      const limit = integer(url.searchParams.get('limit'), 30, 100);
-      const after = url.searchParams.get('after');
-      result = store.pageRecords(user, id, {limit, after});
+      const accessTags = input.access_tags !== undefined
+        ? input.access_tags
+        : [tags.suggestAccessTag(user, input.text, {channel}).tag.id];
+      result = store.addUnified(user, {
+        text: input.text,
+        changes: input.changes ?? [],
+        occurred_at: input.occurred_at,
+        idempotency: input.idempotency_key,
+        access_tags: accessTags,
+        topic_tags: input.topic_tags,
+      }, {channel});
+    } else {
+      const id = scope();
+      authorize(id, method === 'POST');
+      if (method === 'POST') {
+        if (typeof input.idempotency_key !== 'string' || !input.idempotency_key.trim() || input.idempotency_key.length > 128) throw fail('请提供1—128字符的幂等标识');
+        result = store.add(user, id, {text: input.text, changes: input.changes ?? [], occurred_at: input.occurred_at, idempotency: input.idempotency_key, topic_tags: input.topic_tags});
+      }
+      else if (method === 'GET') {
+        const limit = integer(url.searchParams.get('limit'), 30, 100);
+        const after = url.searchParams.get('after');
+        result = store.pageRecords(user, id, {limit, after});
+      }
     }
   } else if (path === 'get-records' && method === 'POST') {
-    const id = scope(); authorize(id); result = getRecords(store, user, id, input.ids);
+    const explicitScope = optionalScope();
+    if (!explicitScope && tags) {
+      current();
+      result = tags.getRecordsByIds(user, input.ids, {channel});
+    } else {
+      const id = scope(); authorize(id);
+      const res = getRecords(store, user, id, input.ids);
+      if (tags && res.records.length) {
+        const map = tags.recordTagsMap(res.records.map(r => r.id));
+        res.records = res.records.map(r => ({...r, ...(map.get(r.id) ?? {access_tags: [], topic_tags: []})}));
+      }
+      result = res;
+    }
   } else if (path === 'extract' && method === 'POST') {
     const id = scope(); authorize(id, true);
     if (typeof input.text !== 'string' || !input.text.trim() || input.text.length > 20000) throw fail('记录须为1—20000字符');
     result = await extractDraft(store, chat, user, id, input.text);
     authorize(id, true);
   } else if (['correct', 'withdraw', 'restore', 'purge'].includes(path) && method === 'POST') {
-    const id = scope(); authorize(id, true); result = store[path](user, id, input);
+    const explicitScope = optionalScope();
+    if (!explicitScope && tags) {
+      current();
+      const target = typeof input.id === 'string' ? store.db.prepare('SELECT id, project_id FROM records WHERE id=?').get(input.id) : null;
+      if (!target) throw fail('记录不存在或不可访问', 404);
+      const writable = new Set(tags.userTags(user, {channel}).filter(t => t.role === 'writer').map(t => t.id));
+      const recTags = tags.recordTagsMap([target.id]).get(target.id)?.access_tags ?? [];
+      if (!recTags.some(t => writable.has(t.id))) throw fail('无此记录的操作权限', 403);
+      result = store[path](user, target.project_id, input, {skipScopeCheck: true});
+    } else {
+      const id = scope(); authorize(id, true); result = store[path](user, id, input);
+    }
   } else if (path === 'record-history' && method === 'GET') {
-    const id = scope(); authorize(id); result = store.history(user, id, url.searchParams.get('id'));
+    const explicitScope = optionalScope();
+    if (!explicitScope && tags) {
+      current();
+      const recId = url.searchParams.get('id');
+      const target = typeof recId === 'string' ? store.db.prepare('SELECT id, project_id FROM records WHERE id=?').get(recId) : null;
+      if (!target) throw fail('记录不存在或不可访问', 404);
+      const readable = new Set(tags.userTags(user, {channel}).map(t => t.id));
+      const recTags = tags.recordTagsMap([target.id]).get(target.id)?.access_tags ?? [];
+      if (!recTags.some(t => readable.has(t.id))) throw fail('记录不存在或不可访问', 404);
+      result = store.history(user, target.project_id, recId, {skipScopeCheck: true});
+    } else {
+      const id = scope(); authorize(id); result = store.history(user, id, url.searchParams.get('id'));
+    }
   } else {
-    result = await knowledgeRead({method, path, store, knowledge, user, scope, scopeIds, input, chat, authorize});
+    result = await knowledgeRead({method, path, store, knowledge, tags, channel, user, scope, optionalScope, scopeIds, input, chat, authorize});
   }
   if (result === undefined) throw fail('未找到接口', 404);
   send(200, result);
@@ -140,7 +210,7 @@ async function publicRoute({method, path, req, input, send, channels, bearer, gr
     return true;
   }
   if (path === 'capabilities' && method === 'GET') {
-    send(200, {api_version: 1, audience: 'staff', features: ['organizations', 'onboarding', 'channels', 'conversations', 'records', 'state', 'citations'], transport: 'https-json'});
+    send(200, {api_version: 1, audience: 'staff', features: ['organizations', 'onboarding', 'channels', 'conversations', 'records', 'state', 'citations', 'tags', 'unified-search'], transport: 'https-json'});
     return true;
   }
   const login = /^channels\/([^/]+)\/(login|bridge|federate)$/.exec(path);
@@ -154,8 +224,16 @@ async function publicRoute({method, path, req, input, send, channels, bearer, gr
   return false;
 }
 
-async function knowledgeRead({method, path, store, knowledge, user, scope, scopeIds, input, chat, authorize}) {
-  if (method === 'POST' && ['search', 'wiki'].includes(path)) {
+async function knowledgeRead({method, path, store, knowledge, tags, channel, user, scope, optionalScope, scopeIds, input, chat, authorize}) {
+  if (method === 'POST' && path === 'search') {
+    const hasExplicitScopes = input.scope_ids !== undefined || Boolean(optionalScope());
+    const useUnified = Boolean(tags) && (input.access_tags !== undefined || input.topic_tags !== undefined || !hasExplicitScopes);
+    if (useUnified) {
+      return searchUnified(store, tags, user, input, {channel});
+    }
+    return scopedLookup(path, store, user, scopeIds(), input, chat, authorize);
+  }
+  if (method === 'POST' && path === 'wiki') {
     return scopedLookup(path, store, user, scopeIds(), input, chat, authorize);
   }
   if (path === 'state' && ['GET', 'POST'].includes(method)) {
