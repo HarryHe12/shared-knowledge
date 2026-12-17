@@ -29,6 +29,65 @@ export function currentWiki(knowledge, scope) {
   return {snapshot: wikiSnapshot(rows), pages: pagesFrom(entries, rows)};
 }
 
+function summarizeSource(row) {
+  return {
+    short_id: row.id.slice(0, 8),
+    id: row.id,
+    project_id: row.project_id,
+    version: row.version ?? 1,
+    author: row.author ?? '',
+    occurred_at: row.occurred_at,
+    recorded_at: row.recorded_at,
+    excerpt: String(row.text || '').replace(/\s+/g, ' ').trim().slice(0, 260),
+  };
+}
+
+function attachPageSources(pages, rows) {
+  const byShortId = new Map(rows.map(row => [row.id.slice(0, 8).toLowerCase(), row]));
+  return pages.map(({title, text}) => {
+    const ids = [...new Set([...String(text || '').matchAll(/\[\^([a-z0-9]{8})\]/gi)].map(match => match[1].toLowerCase()))];
+    const sources = ids.map(id => byShortId.get(id)).filter(Boolean).map(summarizeSource);
+    return {title, text, sources};
+  });
+}
+
+export async function listScopeWiki(store, knowledge, user, scope, directory = process.env.TEAM_WIKI_DIR) {
+  store.access(user, scope);
+  const rejected_facts = knowledge?.rejectedCount(scope) ?? 0;
+  if (store.knowledge) {
+    if (store.knowledge.pending(scope)) {
+      return {scope_id: scope, mode: 'current', updating: true, snapshot: null, rejected_facts, pages: []};
+    }
+    const entries = store.knowledge.entries(scope);
+    const rows = store.knowledge.evidence(scope, entries);
+    const wiki = {snapshot: wikiSnapshot(rows), pages: pagesFrom(entries, rows)};
+    return {
+      scope_id: scope,
+      mode: 'current',
+      updating: false,
+      snapshot: wiki.snapshot,
+      rejected_facts,
+      pages: attachPageSources(wiki.pages, rows),
+    };
+  }
+  const updating = knowledge?.pending(scope) ?? false;
+  if (!directory) {
+    return {scope_id: scope, mode: knowledge ? 'backfill' : 'unavailable', updating, snapshot: null, rejected_facts, pages: []};
+  }
+  const records = store.records(user, scope);
+  const wiki = await readScopeWiki(directory, scope);
+  const valid = Boolean(wiki && wiki.snapshot === wikiSnapshot(records));
+  return {
+    scope_id: scope,
+    mode: 'compiled',
+    updating,
+    stale: Boolean(wiki && !valid),
+    snapshot: valid ? wiki.snapshot : null,
+    rejected_facts,
+    pages: valid ? attachPageSources(wiki.pages ?? [], records) : [],
+  };
+}
+
 async function refreshWiki(knowledge, directory, published, logger) {
   const scopes = knowledge.db.prepare("SELECT id FROM projects WHERE id <> '__unified__' ORDER BY id").all();
   for (const {id} of scopes) {

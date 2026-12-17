@@ -11,6 +11,7 @@ import {WeComGroupSearch} from './wecom-group.mjs';
 import {organizationPage} from './organization-page.mjs';
 import {Onboarding} from './onboarding.mjs';
 import {OnboardingPage} from './onboarding-page.mjs';
+import {kbPage} from './kb-page.mjs';
 import {CurrentKnowledge, setKnowledgeReadMode} from './current-knowledge.mjs';
 import {startKnowledgeWorkers} from './knowledge-wiki.mjs';
 import {geminiOAuth} from './gemini-oauth.mjs';
@@ -42,7 +43,7 @@ export function createKnowledgeServer(store, model, project, {authRequired = tru
   res.setHeader('X-Content-Type-Options','nosniff');
   try {
    const url=new URL(req.url,'http://localhost');
-   if(req.method==='GET'&&['/account','/admin','/organization','/join','/approvals'].includes(url.pathname)){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",'Referrer-Policy':'no-referrer'});return res.end(['/join','/approvals'].includes(url.pathname)?OnboardingPage:url.pathname==='/organization'?organizationPage:authPage);}
+   if(req.method==='GET'&&['/account','/admin','/organization','/join','/approvals','/kb'].includes(url.pathname)){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",'Referrer-Policy':'no-referrer'});return res.end(['/join','/approvals'].includes(url.pathname)?OnboardingPage:url.pathname==='/organization'?organizationPage:url.pathname==='/kb'?kbPage:authPage);}
    if(await gemini?.handle(req,res,url,send))return;
    if(await mcpHttp({req,res,url,send,store,auth,channels,tags,chat,knowledge,gemini}))return;
    if(!url.pathname.startsWith('/api/'))return send(404,{error:'请使用 Skill 或 /account'});
@@ -55,8 +56,9 @@ export function createKnowledgeServer(store, model, project, {authRequired = tru
 
    let input={};
    if(req.method==='POST'){
+    const maxBytes=['/api/v1/documents/parse','/api/v1/documents/import'].includes(url.pathname)?15000000:100000;
     const chunks=[];let size=0;
-    for await(const chunk of req){size+=chunk.length;if(size>100000)throw Object.assign(new Error('请求过大'),{status:413});chunks.push(chunk);}
+    for await(const chunk of req){size+=chunk.length;if(size>maxBytes)throw Object.assign(new Error('请求过大'),{status:413});chunks.push(chunk);}
     try{input=JSON.parse(Buffer.concat(chunks).toString('utf8')||'{}');}catch{throw Object.assign(new Error('JSON无效'),{status:400});}
     if(!input||typeof input!=='object'||Array.isArray(input))throw Object.assign(new Error('请求须为对象'),{status:400});
    }
