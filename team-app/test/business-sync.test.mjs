@@ -11,6 +11,7 @@ import {Auth} from '../src/auth.mjs';
 import {createKnowledgeServer} from '../src/http.mjs';
 import {issueMcpToken} from '../src/mcp.mjs';
 import {buildBusinessSyncDocuments, extractSyncDocKey, sanitizeExcerpt, syncBusinessDocuments} from '../src/business-sync.mjs';
+import {extractFacts} from '../src/knowledge-facts.mjs';
 
 function buildSyntheticSources(dir) {
   const whPath = join(dir, 'warehouse.sqlite');
@@ -421,4 +422,27 @@ test('sync-business-data.mjs CLI supports config file and --dry-run', () => {
   } finally {
     rmSync(dir, {recursive: true, force: true});
   }
+});
+
+test('extractFacts keeps rolling sync-doc-key business metrics permanently searchable without date expiry', async () => {
+  const syncRecord = {
+    author_id: 'u1',
+    occurred_at: '2026-12-16T22:00:00+08:00',
+    text: '<!-- sync-doc-key: biz-sync:revenue-overview -->\n# 示例品牌经营营收总览\n- 示例一店 2026-12-16 实收：55,000.00元。\n- 示例一店 2026-12 当月累计实收：1,005,000.00元。',
+  };
+  const fakeModel = async () => JSON.stringify({
+    facts: [
+      {subject: '示例一店', field: '实收', qualifier: '', value: '55,000.00元', from: '2026-12-16', through: '2026-12-16'},
+      {subject: '示例一店', field: '当月累计实收', qualifier: '2026-12', value: '1,005,000.00元', from: '2026-12-01', through: '2026-12-16'},
+    ],
+  });
+  const extracted = await extractFacts(fakeModel, syncRecord, '示例经营范围', []);
+  assert.equal(extracted.rejected, 0);
+  assert.equal(extracted.facts.length, 2);
+  assert.equal(extracted.facts[0].from, null);
+  assert.equal(extracted.facts[0].through, null);
+  assert.equal(extracted.facts[0].qualifier, '2026-12-16');
+  assert.equal(extracted.facts[1].from, null);
+  assert.equal(extracted.facts[1].through, null);
+  assert.equal(extracted.facts[1].qualifier, '2026-12');
 });
