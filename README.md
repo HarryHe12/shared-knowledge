@@ -4,6 +4,8 @@
 
 ## 功能
 
+- [定时经营数据同步](team-app/README.md#定时经营数据同步)支持以只读方式聚合经营数仓（营收、订单、菜品、退赠、顾客评价与营收/备料预测）和业务运营库（采购、收货、库存、日消耗、盘点、菜品毛利与报价变动），通过 `/api/v1/records` 与 `/api/v1/correct` 幂等同步滚动摘要至指定知识范围，内容未变自动跳过。
+
 - [Gemini 网页端只读接入](team-app/README.md#gemini-网页端只读接入)支持用员工账号授权、跨范围检索、查事项和核对原文。Gemini 不能保存资料或操作管理后台。
 
 - 远程 MCP 服务端接口（Streamable HTTP `POST /mcp`）：支持 WorkBuddy 等远程 MCP 客户端通过 `Authorization: Bearer <token>` 接入，提供跨范围检索、有价值业务经验沉淀（内置个人记忆与团队知识边界指引）、事项状态、Wiki 补查与原文展开，复用现有员工会话和权限体系且不暴露管理后台。[配置远程 MCP 接入](team-app/README.md#远程-mcp-接入workbuddy)

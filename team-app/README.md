@@ -162,6 +162,25 @@ node team-app/src/server.mjs create-mcp-token --email owner@example.test --label
 
 3. 重启或刷新 WorkBuddy，在连接器管理页点击**「信任/启用」**即可在桌面端与已绑定的手机/小程序端使用；如需撤销访问，在 `/admin` 的「已登录设备」中撤销对应会话即可立即失效。
 
+### 定时经营数据同步
+
+通过 [sync-business-data.mjs](scripts/sync-business-data.mjs)（核心库 [business-sync.mjs](src/business-sync.mjs)）可按日定时将外部经营数仓 SQLite（营收、订单、渠道、餐段、畅销菜、退赠异常、评价诊断、未来 7 天预测）与业务运营库 SQLite（采购单、已过账收货与供应商、库存结存与日消耗、正式盘点、菜品毛利基线与报价变动）以只读方式聚合为精简滚动摘要，并经 `/api/v1/records` 与 `/api/v1/correct` 幂等同步到指定知识范围：
+
+- 仅对内容哈希发生变化的文档执行修订，未变化自动跳过；本地状态文件缺失时自动按 `sync-doc-key` 标记扫描远端记录并复用修订，避免重复入库。
+- 对自由文本评价摘录自动脱敏手机号与邮箱；各门店实际最新业务日期单独标注，不将缺数伪造为零。
+- 支持 `--dry-run` 预演与 `--wait-knowledge` 等待当前范围的生效知识提取完成。
+
+示例配置（敏感凭据放独立只读文件，不提交到仓库）：
+
+```bash
+node team-app/scripts/sync-business-data.mjs \
+  --config /path/to/private/business-sync.json \
+  --token-file /path/to/private/sync.token \
+  --wait-knowledge
+```
+
+其中 `business-sync.json` 支持 `brandName`、`stores`、`warehouseDb`、`forecastDb`、`opsDb`、`kbUrl`、`scopeId`、`stateFile`、`recentDays` 等字段。生产环境建议配合系统定时任务（如 `systemd timer`）在每日业务库一致性热备完成后执行。
+
 ### 企微内部群知识查询
 
 在内部测试群中 @ 普通模式机器人提问。机器人调用插件后收到送达回执，群里的「消息推送」显示业务答案及来源。服务对每次查询核对提问者、授权人和全部登记接收人的有效绑定、公司成员身份以及共有的可读范围。
