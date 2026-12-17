@@ -1,5 +1,9 @@
 # Changelog
 
+## v3.14.1 (2026-12-17)
+
+- 修复生效知识模式下，经营数据/历史统计事实被模型误标 `starts_on`/`ends_on` 导致次日检索不到的问题：明确 `from`/`through` 仅用于临时规则与排期，并对带 `sync-doc-key` 标记的滚动同步台账自动保留日期到 `qualifier` 并置空生效期区间，确保日/月经营指标持续可查直至下次同步更新。
+
 ## v3.14.0 (2026-12-17)
 
 - 新增定时经营数据同步模块（`team-app/src/business-sync.mjs`）与命令行工具（`team-app/scripts/sync-business-data.mjs`），支持只读聚合经营数仓、营收预测库与采购/库存/成本业务库，并按内容哈希通过 `/api/v1/records` 与 `/api/v1/correct` 幂等滚动更新至指定知识范围。
