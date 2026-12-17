@@ -1,5 +1,10 @@
 # Changelog
 
+## v3.13.0 (2026-12-17)
+
+- 新增可选的 Gemini 网页端只读连接器。员工通过 OAuth 授权查询当前可读的资料、事项和来源，管理员可以撤销设备会话。
+- Gemini 使用独立的 `/mcp/gemini` 接口，拒绝写入，沿用原有员工权限。WorkBuddy 的 `/mcp` 地址和访问方式保持不变。
+
 ## v3.12.0 (2026-12-16)
 
 - 新增标准远程 MCP（Streamable HTTP `POST /mcp`，JSON-RPC 2.0）服务端接口，支持 WorkBuddy 等远程 MCP 客户端通过 `Authorization: Bearer <token>` 接入并复用现有员工会话与范围 ACL，不暴露管理或审批接口。

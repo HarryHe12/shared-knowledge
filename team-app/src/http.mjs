@@ -13,6 +13,7 @@ import {Onboarding} from './onboarding.mjs';
 import {OnboardingPage} from './onboarding-page.mjs';
 import {CurrentKnowledge, setKnowledgeReadMode} from './current-knowledge.mjs';
 import {startKnowledgeWorkers} from './knowledge-wiki.mjs';
+import {geminiOAuth} from './gemini-oauth.mjs';
 import {mcpHttp} from './mcp.mjs';
 
 function createChannelServices(store, model, auth, groupFetch) {
@@ -22,10 +23,11 @@ function createChannelServices(store, model, auth, groupFetch) {
  return {channels, chat, groupSearch};
 }
 
-export function createKnowledgeServer(store, model, project, {authRequired = true, legacyAsk = false, allowLegacyTokens = false, currentKnowledge = false, groupFetch} = {}) {
+export function createKnowledgeServer(store, model, project, {authRequired = true, legacyAsk = false, allowLegacyTokens = false, currentKnowledge = false, geminiUrl = process.env.TEAM_GEMINI_OAUTH === '1' ? process.env.TEAM_PUBLIC_URL : null, groupFetch} = {}) {
  const auth=new Auth(store,project),defaultProject=project;
  const {channels, chat, groupSearch} = createChannelServices(store, model, auth, groupFetch);
  const onboarding=new Onboarding(store,auth);
+ const gemini=geminiOAuth(auth, authRequired ? geminiUrl : null);
  const attempts=new Map();
  const localUser = authRequired ? null : store.localValidationUser(project.id);
  const knowledge=currentKnowledge?new CurrentKnowledge(store,{serving:currentKnowledge===true}):null;
@@ -38,7 +40,8 @@ export function createKnowledgeServer(store, model, project, {authRequired = tru
   try {
    const url=new URL(req.url,'http://localhost');
    if(req.method==='GET'&&['/account','/admin','/organization','/join','/approvals'].includes(url.pathname)){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",'Referrer-Policy':'no-referrer'});return res.end(['/join','/approvals'].includes(url.pathname)?OnboardingPage:url.pathname==='/organization'?organizationPage:authPage);}
-   if(await mcpHttp({req,res,url,send,store,auth,channels,chat,knowledge}))return;
+   if(await gemini?.handle(req,res,url,send))return;
+   if(await mcpHttp({req,res,url,send,store,auth,channels,chat,knowledge,gemini}))return;
    if(!url.pathname.startsWith('/api/'))return send(404,{error:'请使用 Skill 或 /account'});
    let project=defaultProject;
    const bearer=(req.headers.authorization??'').replace(/^Bearer /,'');
