@@ -42,6 +42,7 @@ const EXTRACT_FACTS = `从一条团队原始记录中提取明确陈述的原子
 逐字复制 value 中的字符、排版标点和数字。长文档优先提取状态、时间、值、决定和这次变更，避免复述段落。
 例如「一店每周六10点开门，18点关门」拆成一店/开门时间/周六/10点和一店/关门时间/周六/18点。
 明确起止日期用 YYYY-MM-DD，闭区间。明确只适用某日时起止日期相同，可结合发生日期解读相对日期。某个周六的临时开门时间和周六常规开门时间用相同条件「周六」，日期单独填写。不可将录入日期当作适用日期。
+from 和 through 仅用于临时规则、排期、活动或临时调整的生效期；已发生的经营数据、营收订单、采购库存、盘点、毛利和评价统计属于长期可查的历史事实，from 和 through 须填 null，把统计日期或月份写入 field 或 qualifier。
 只有明确指向候选中的已登记事项且直接报告当前状态时，可在事实中带上该候选 item_id 和 item_status（open、blocked、done 或 cancelled），并使用字段「状态」。如有日期或条件，保留为普通事实。
 仅提取这条记录中的陈述；不要把提问、假设、待确认草案、模型推断或引用后被更正的旧说法，当作当前事实。不能确定对象或适用范围时省略该条。`;
 
@@ -59,10 +60,26 @@ function factPeriod(from, through) {
   return [from ?? null, through ?? null];
 }
 
-function validatedFact(row, source, items) {
-  const [from, through] = factPeriod(row.from, row.through);
+const SYNC_DOC_MARKER = /<!--\s*sync-doc-key:\s*[A-Za-z0-9_.:-]+\s*-->/;
+
+function mergePeriodQualifier(field, qualifier, from, through) {
+  const period = from && through && from !== through ? `${from}至${through}` : (from || through || '');
+  if (!period) return qualifier;
+  const combined = `${field} ${qualifier}`;
+  if (combined.includes(period) || (from && combined.includes(from.slice(0, 7)))) return qualifier;
+  const merged = qualifier ? `${qualifier}，${period}` : period;
+  return merged.length <= 100 ? merged : qualifier;
+}
+
+function validatedFact(row, source, items, {ignorePeriod = false} = {}) {
+  let [from, through] = factPeriod(row.from, row.through);
   const subject = factText(row.subject, 120), field = factText(row.field, 100);
-  const qualifier = factText(row.qualifier ?? '', 100, true);
+  let qualifier = factText(row.qualifier ?? '', 100, true);
+  if (ignorePeriod && (from || through)) {
+    qualifier = mergePeriodQualifier(field, qualifier, from, through);
+    from = null;
+    through = null;
+  }
   const value = factText(row.value, 1500);
   if (!source.includes(value)) throw new Error('知识事实的值须可在原文中找到');
   const key = JSON.stringify([factKey(subject), factKey(field), factKey(qualifier)]);
@@ -78,7 +95,8 @@ export async function extractFacts(model, record, scope, candidates) {
   const data = modelJson(response);
   if (!Array.isArray(data?.facts) || data.facts.length > 160) throw new Error('知识事实提取结果无效');
   const items = new Set(candidates.map(candidate => candidate.item_id).filter(Boolean));
-  return groundedFacts(data.facts, normalized(record.text), items);
+  const ignorePeriod = SYNC_DOC_MARKER.test(String(record.text ?? ''));
+  return groundedFacts(data.facts, normalized(record.text), items, {ignorePeriod});
 }
 
 function modelJson(response) {
@@ -117,12 +135,12 @@ function linkFact(fact, references, related) {
   return {...fact, field:label.field, qualifier:label.qualifier, aliases:links.map(link => keyHash(link.key))};
 }
 
-function groundedFacts(candidates, source, items) {
+function groundedFacts(candidates, source, items, options) {
   const facts = [];
   let rejected = 0;
   for (const candidate of candidates) {
     try {
-      facts.push(validatedFact(candidate, source, items));
+      facts.push(validatedFact(candidate, source, items, options));
     } catch {
       rejected++;
     }
