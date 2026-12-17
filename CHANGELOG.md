@@ -1,5 +1,14 @@
 # Changelog
 
+## v3.15.0 (2026-12-17)
+
+- 升级为**统一单库 + 双层标签权限召回**架构（`team-app/src/tags.mjs`、`team-app/src/unified-search.mjs`），不再需要按业务线物理分库：
+  - **权限标签（`access_tags`）**：控制谁能召回、读取与写入；自动派生现有公司/品牌/门店范围标签，并支持在 `/organization` 和 `/api/v1/admin/tags` 中新建自定义权限标签（如研发、高管机密、财务）及按员工增删授权（`reader`/`writer`/`none`）。机密标签绝不在自动写入推导中被误选；品牌/门店受限应用入口与联邦身份严格遵守权限上限，停用成员自动撤销自定义标签授权。
+  - **业务分类标签（`topic_tags`）**：自由主题标签（如经营日报、客诉预警、制度SOP、研发），支持检索时按 `any`/`all` 精确过滤，绝不放宽权限边界。
+  - **先过滤权限、再统一召回**：`POST /api/v1/search`、MCP `knowledge_search`、`CurrentKnowledge.searchAuthorized` 与 CLI `search-all` 默认在当前账号已授权的全部权限标签内统一排序召回（消除按范围均分 `limit` 的碎片化），且严格在授权记录集合内计算生效事实与向量/重排。
+  - 支持免 `scope_id` 的统一读写、跨标签原文展开（`POST /api/v1/get-records` / `knowledge_get_records`）、记录改标（`POST /api/v1/records/tags`）及生命周期操作；原有 `scope_id`/`scope_ids` 接口与历史记录完全向后兼容。
+- 新增幂等离线旧库合并迁移模块与命令行工具（`team-app/src/kb-merge.mjs`、`team-app/scripts/merge-store-kb.mjs`）：支持 `--dry-run` 只读预演、`--apply` 原子事务合并、SQLite 完整性与外键校验、源范围到双层标签的自动/自定义映射，以及对目标库既有范围追加标签（`--tag-existing-scope`）。
+
 ## v3.14.1 (2026-12-17)
 
 - 修复生效知识模式下，经营数据/历史统计事实被模型误标 `starts_on`/`ends_on` 导致次日检索不到的问题：明确 `from`/`through` 仅用于临时规则与排期，并对带 `sync-doc-key` 标记的滚动同步台账自动保留日期到 `qualifier` 并置空生效期区间，确保日/月经营指标持续可查直至下次同步更新。

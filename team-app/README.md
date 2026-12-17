@@ -123,6 +123,40 @@ node team-app/scripts/knowledge.mjs state
 
 专用接口支持 MCP 2025-11-25、OAuth 授权码和 S256 PKCE。访问令牌有效期一小时，刷新后旧令牌失效。设备会话空闲 30 天或最长 90 天后须重新授权。在 Gemini 里断开关联，或由管理员在 `/admin` 的「已登录设备」中撤销「Gemini（只读）」。撤销不能收回已发送的内容。原有 `/mcp` 凭据和 Gemini 令牌不能互用。
 
+### 统一单库与双层标签权限召回
+
+所有业务线（门店运营、研发文档、经营日报、公共 SOP、高管机密）可统一存入同一个知识库，不再需要维护物理隔离的多个知识库进程。检索与问答遵循**「先按权限标签过滤，再统一排序召回」**原则：
+
+- **权限标签（`access_tags`）**：决定谁能召回和写入每条记录，支持一条记录同时挂载多个权限标签（例如双店共享通知同时挂载两家门店员工标签）。
+  - **组织岗位自动派生**：现有公司、品牌、门店及范围自动映射为 `scope:<范围ID>` 权限标签，既有岗位权限和历史记录零迁移无缝生效。
+  - **自定义权限标签**：公司负责人或平台管理员可在 `/organization` 的「06 · 权限标签与自定义授权」或通过 `/api/v1/admin/tags` 自由创建自定义标签（如 `rd` 研发、`hq-exec` 高管机密、`finance` 财务），并按员工授予 `reader`/`writer` 或随时撤销。标记为机密（`sensitive`）的标签绝不在自动写入推导中被误选；品牌/门店受限应用入口与联邦身份不能突破上限读取公司级自定义标签；员工移出公司时自动清除自定义标签授权。
+- **业务分类标签（`topic_tags`）**：自由主题标签（如 `经营日报`、`客诉预警`、`制度SOP`、`研发`），用于在检索时按 `topic_match: any|all` 过滤与归类，**绝不放宽权限边界**。
+- **统一入口支持**：
+  - HTTP API：`GET /api/v1/tags`、`GET/POST /api/v1/admin/tags`、`POST /api/v1/records/tags`（记录改标）；`POST /api/v1/search`、`POST /api/v1/records`、`POST /api/v1/get-records` 在不传 `scope_id`/`scope_ids` 时自动走统一单库标签模式（仍完全兼容原有 `scope_id`/`scope_ids` 调用）。
+  - MCP（WorkBuddy `/mcp` 与 Gemini 只读 `/mcp/gemini`）：`knowledge_scopes` 返回全部已授权的 `access_tags` 与可见 `topic_tags`；`knowledge_search` 默认跨全部已授权权限标签统一排序召回，支持 `access_tags`、`topic_tags`、`topic_match` 参数；`knowledge_save` 支持 `access_tags` 与 `topic_tags`；`knowledge_get_records` 支持省略 `scope_id` 跨库按权限展开。
+  - CLI：`knowledge.mjs tags`、`knowledge.mjs search-all --query '...' --access-tags ... --topic-tags ...`、`knowledge.mjs save --text '...' --access-tags ... --topic-tags ...`、`knowledge.mjs retag --id ... --access-tags ... --topic-tags ...`。
+
+#### 离线合并旧分库到统一主库
+
+如需将历史独立部署的门店分库 SQLite 合并进统一主库，可先停服并做好 SQLite 一致性备份（含 WAL），再用 [merge-store-kb.mjs](scripts/merge-store-kb.mjs)（核心库 [kb-merge.mjs](src/kb-merge.mjs)）先预演再执行：
+
+```bash
+# 1. 只读预演（不修改任何数据库，输出映射标签与统计）
+node team-app/scripts/merge-store-kb.mjs \
+  --target /path/to/main/team.sqlite \
+  --source /path/to/legacy-store/store.sqlite \
+  --tag-existing-scope <旧研发范围ID>=rd:研发:研发
+
+# 2. 确认预演结果无误后加 --apply 正式执行（幂等，重复执行不会产生重复记录）
+node team-app/scripts/merge-store-kb.mjs \
+  --target /path/to/main/team.sqlite \
+  --source /path/to/legacy-store/store.sqlite \
+  --tag-existing-scope <旧研发范围ID>=rd:研发:研发 \
+  --apply
+```
+
+脚本仅迁入有效（未撤回/未删除）记录，按源范围自动或通过 `--mapping` JSON 映射为对应权限标签与业务标签，保留原始作者名称（不为其开通登录账号）与发生/录入时间，并在事务前后执行 `PRAGMA integrity_check` 与外键校验。
+
 ### 远程 MCP 接入（WorkBuddy）
 
 知识服务在现有 HTTP 端口上挂载标准 **MCP Streamable HTTP** 端点 `POST /mcp`（JSON-RPC 2.0，支持协议版本 `2025-03-26` 与 `2024-11-05`），通过 `Authorization: Bearer <token>` 复用现有员工会话与范围权限，**不暴露** `/admin` 或 `/onboarding` 等管理接口。
