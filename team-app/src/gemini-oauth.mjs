@@ -166,7 +166,7 @@ export function geminiOAuth(auth, publicUrl) {
     const path = url.pathname;
     if (req.method === 'GET') {
       if (['/.well-known/oauth-protected-resource/mcp/gemini', '/.well-known/oauth-protected-resource'].includes(path)) {
-        send(200, {resource, authorization_servers: [issuer], scopes_supported: [scope], bearer_methods_supported: ['header']});
+        send(200, {resource, resource_name: '胡叨叨知识库', authorization_servers: [issuer], scopes_supported: [scope], bearer_methods_supported: ['header']});
       } else if (path === '/.well-known/oauth-authorization-server') {
         send(200, {issuer, authorization_endpoint: issuer + '/oauth/authorize', token_endpoint: issuer + '/oauth/token',
           registration_endpoint: issuer + '/oauth/register', revocation_endpoint: issuer + '/oauth/revoke',
