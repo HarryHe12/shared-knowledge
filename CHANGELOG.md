@@ -1,5 +1,9 @@
 # Changelog
 
+## v3.16.3 (2026-12-18)
+
+- 修复 Gemini 桌面端/Spark 客户端在 `/oauth/authorize` 附带内部 UI scope（如 `ACCESS_VIEW_MANAGE_MCP_CONTENT`、`SHARE_THROUGH_MCP_CONVERSATION_INFO`、`TRIGGER_TOOLS_AND_FUNCTION` 与 `knowledge.read` 空格拼接）时被 OAuth 端点返回 `400 invalid_scope` 拦截的问题：按 RFC 6749 §3.3 只要包含 `knowledge.read` 即放行并严格只签发 `knowledge.read` 只读权限。
+
 ## v3.16.2 (2026-12-18)
 
 - 新增 Gemini 只读 MCP 别名入口 `/mcp/hudaodao`（配套 `/.well-known/oauth-protected-resource/mcp/hudaodao`），原 `/mcp/gemini` 保持兼容，用于绕过 Gemini 按 URL 缓存旧连接器名称（不再重新发送 `initialize`）的问题，让员工新添加连接器即可直接获得「胡叨叨知识库」显示名。
