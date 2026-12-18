@@ -44,7 +44,10 @@ export function geminiOAuth(auth, publicUrl) {
   const {db} = auth;
   const issuer = new URL(publicUrl).origin;
   const resource = issuer + '/mcp/gemini';
-  const challenge = 'Bearer resource_metadata="' + issuer + '/.well-known/oauth-protected-resource/mcp/gemini", scope="' + scope + '"';
+  const resources = [resource, issuer + '/mcp/hudaodao'];
+  const challengeFor = (pathname = '/mcp/gemini') =>
+    'Bearer resource_metadata="' + issuer + '/.well-known/oauth-protected-resource' + pathname + '", scope="' + scope + '"';
+  const challenge = challengeFor('/mcp/gemini');
   db.exec(`
     CREATE TABLE IF NOT EXISTS gemini_clients(
       id TEXT PRIMARY KEY, secret_hash TEXT, redirects TEXT NOT NULL, created INTEGER NOT NULL);
@@ -86,7 +89,7 @@ export function geminiOAuth(auth, publicUrl) {
     if (p.response_type !== 'code' || !p.state || p.state.length > 8192 ||
         p.code_challenge_method !== 'S256' || !/^[a-zA-Z0-9_-]{43}$/.test(p.code_challenge ?? '')) invalid();
     if (p.scope && p.scope !== scope) invalid('invalid_scope');
-    if (p.resource && p.resource !== resource) invalid('invalid_target');
+    if (p.resource && !resources.includes(p.resource)) invalid('invalid_target');
   }
 
   function consent(req, p, decision) {
@@ -124,7 +127,7 @@ export function geminiOAuth(auth, publicUrl) {
 
   function exchange(req, p) {
     const client = clientId(req, p);
-    if (p.resource && p.resource !== resource) invalid('invalid_target');
+    if (p.resource && !resources.includes(p.resource)) invalid('invalid_target');
     if (p.scope && p.scope !== scope) invalid('invalid_scope');
     const access = secret(), refresh = secret(), expires = Date.now() + lifetime * 1000;
     db.exec('BEGIN IMMEDIATE');
@@ -165,8 +168,9 @@ export function geminiOAuth(auth, publicUrl) {
   async function handle(req, res, url, send) {
     const path = url.pathname;
     if (req.method === 'GET') {
-      if (['/.well-known/oauth-protected-resource/mcp/gemini', '/.well-known/oauth-protected-resource'].includes(path)) {
-        send(200, {resource, resource_name: '胡叨叨知识库', authorization_servers: [issuer], scopes_supported: [scope], bearer_methods_supported: ['header']});
+      if (['/.well-known/oauth-protected-resource/mcp/gemini', '/.well-known/oauth-protected-resource/mcp/hudaodao', '/.well-known/oauth-protected-resource'].includes(path)) {
+        const metaResource = path.endsWith('/mcp/hudaodao') ? issuer + '/mcp/hudaodao' : resource;
+        send(200, {resource: metaResource, resource_name: '胡叨叨知识库', authorization_servers: [issuer], scopes_supported: [scope], bearer_methods_supported: ['header']});
       } else if (path === '/.well-known/oauth-authorization-server') {
         send(200, {issuer, authorization_endpoint: issuer + '/oauth/authorize', token_endpoint: issuer + '/oauth/token',
           registration_endpoint: issuer + '/oauth/register', revocation_endpoint: issuer + '/oauth/revoke',
@@ -196,5 +200,5 @@ export function geminiOAuth(auth, publicUrl) {
     } else return false;
     return true;
   }
-  return {handle, user, challenge, issuer};
+  return {handle, user, challenge, challengeFor, issuer};
 }
