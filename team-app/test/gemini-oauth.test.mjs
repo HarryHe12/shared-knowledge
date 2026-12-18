@@ -157,3 +157,19 @@ test('Expired codes and tokens stop working, a confidential client must supply i
   store.db.exec('UPDATE auth_sessions SET hard_expires=0');
   assert.equal((await form({grant_type:'refresh_token',refresh_token,client_id:params.client_id,client_secret:client.client_secret})).status,400);
 });
+
+test('Alias endpoint /mcp/hudaodao advertises its own resource metadata and serves read-only MCP',async t=>{
+  const {rpc,request,flow,form} = await setup(t);
+  const aliasResource = issuer + '/mcp/hudaodao';
+  const unauth = await rpc('invalid','initialize',{},'/mcp/hudaodao');
+  assert.equal(unauth.status,401);
+  assert.ok(unauth.headers.get('www-authenticate').includes(issuer+'/.well-known/oauth-protected-resource/mcp/hudaodao'));
+  const metadata = await (await request('/.well-known/oauth-protected-resource/mcp/hudaodao')).json();
+  assert.equal(metadata.resource,aliasResource);
+  assert.equal(metadata.resource_name,'胡叨叨知识库');
+  const {params} = await flow();
+  const {access_token} = await (await form({...params,resource:aliasResource})).json();
+  const init = await (await rpc(access_token,'initialize',{protocolVersion:'2025-11-25'},'/mcp/hudaodao')).json();
+  assert.equal(init.result.serverInfo.name,'胡叨叨知识库');
+  assert.equal(init.result.serverInfo.title,'胡叨叨知识库');
+});
