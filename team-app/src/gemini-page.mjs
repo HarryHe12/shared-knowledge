@@ -1,6 +1,6 @@
 export const geminiPage = nonce => `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>连接 Gemini · 团队知识库</title>
+<title>连接 Gemini · 胡叨叨知识库</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f3f5f3;color:#203b32;font:16px/1.6 system-ui,"PingFang SC",sans-serif}
 main{width:min(100%,520px);margin:clamp(12px,9vh,100px) auto;padding:24px}
@@ -17,7 +17,7 @@ ul{max-height:24vh;overflow:auto;padding-left:22px;margin:0 0 8px}#message:not(:
 .actions{margin-top:22px}#change{border:0;padding:0;text-decoration:underline;font-size:14px}
 @media(max-width:440px){main{padding:16px;margin:8px auto}h1{font-size:23px}}
 </style></head><body><main>
-<header><b>知</b>团队知识库</header>
+<header><b>知</b>胡叨叨知识库</header>
 <section><h1>连接 Gemini</h1>
 <p>Gemini 可以查询你有权查看的资料和原文，不能新增、修改或删除记录。</p>
 <div id="message" role="status">正在检查登录状态…</div>

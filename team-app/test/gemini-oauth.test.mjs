@@ -58,6 +58,7 @@ test('OAuth discovery is opt-in and advertises only the HTTPS read-only resource
   for (const suffix of ['', '/mcp/gemini']) {
     const metadata = await (await request('/.well-known/oauth-protected-resource'+suffix)).json();
     assert.equal(metadata.resource,resource);
+    assert.equal(metadata.resource_name,'胡叨叨知识库');
     assert.deepEqual(metadata.authorization_servers,[issuer]);
     assert.deepEqual(metadata.scopes_supported,['knowledge.read']);
   }
@@ -75,7 +76,9 @@ test('OAuth consent validates callback, user, browser origin, PKCE, client and s
   const {url,params,client} = await flow('client_secret_basic');
   const page = await request(url);
   assert.match(page.headers.get('content-security-policy'),/frame-ancestors 'none'/);
-  assert.match(await page.text(),/允许只读访问/);
+  const pageText = await page.text();
+  assert.match(pageText,/胡叨叨知识库/);
+  assert.match(pageText,/允许只读访问/);
   assert.equal((await request(url+'&state=double')).status,400);
   assert.equal((await request(url.replace('S256','plain'))).status,400);
   assert.equal((await request(url.replace('knowledge.read','knowledge.write'))).status,400);
