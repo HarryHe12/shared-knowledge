@@ -1,5 +1,9 @@
 # Changelog
 
+## v3.16.2 (2026-12-18)
+
+- 新增 Gemini 只读 MCP 别名入口 `/mcp/hudaodao`（配套 `/.well-known/oauth-protected-resource/mcp/hudaodao`），原 `/mcp/gemini` 保持兼容，用于绕过 Gemini 按 URL 缓存旧连接器名称（不再重新发送 `initialize`）的问题，让员工新添加连接器即可直接获得「胡叨叨知识库」显示名。
+
 ## v3.16.1 (2026-12-18)
 
 - 将 Skill 名称（`team-app/skill/SKILL.md`）、MCP 服务标识（`serverInfo.name` 与 `serverInfo.title`）、Gemini OAuth 受保护资源名称（`resource_name`）及 Gemini 授权页标题统一更名为「**胡叨叨知识库**」，方便员工在 Gemini 等支持 `@` 提及的客户端中直接 `@胡叨叨知识库` 调用；本机凭据钥匙串前缀与 HTTP 认证域保持不变，不影响既有登录态。

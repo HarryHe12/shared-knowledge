@@ -591,13 +591,14 @@ async function dispatchJsonRpc(message, deps) {
 }
 
 export async function mcpHttp({req, res, url, send, store, auth, channels, tags, chat, knowledge, gemini}) {
-  const connector = url.pathname === '/mcp/gemini' ? gemini : null;
+  const isGeminiPath = url.pathname === '/mcp/gemini' || url.pathname === '/mcp/hudaodao';
+  const connector = isGeminiPath ? gemini : null;
   if (!connector && url.pathname !== '/mcp' && url.pathname !== '/mcp/') return false;
   if (connector && req.headers.origin && req.headers.origin !== connector.issuer) {
     send(403, {error: '来源不允许'});
     return true;
   }
-  const challenge = connector?.challenge ?? 'Bearer realm="shared-knowledge-mcp"';
+  const challenge = connector ? (connector.challengeFor?.(url.pathname) ?? connector.challenge) : 'Bearer realm="shared-knowledge-mcp"';
 
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {Allow: 'POST, DELETE, OPTIONS'});

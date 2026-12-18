@@ -117,7 +117,7 @@ node team-app/scripts/knowledge.mjs state
 
 服务端启用 HTTPS 的 `TEAM_PUBLIC_URL` 和 `TEAM_GEMINI_OAUTH=1`，反向代理须转发 `/.well-known/`、`/oauth/`、`/api/auth/` 和 `/mcp/gemini`。默认关闭，免鉴权验证模式不可启用。服务启动时自动创建授权相关表。
 
-1. 在 [Gemini 连接器](https://gemini.google.com/customize/connectors) 中选择 Create custom app，名称填写 `胡叨叨知识库`，URL 填写 `https://kb.example.test/mcp/gemini`（将示例域名换成实际域名）。客户端自动注册，凭据字段留空。若没有入口，检查 [Google 的账号和地区要求](https://support.google.com/gemini/answer/17209137)。
+1. 在 [Gemini 连接器](https://gemini.google.com/customize/connectors) 中选择 Create custom app，URL 填写 `https://kb.example.test/mcp/hudaodao`（将示例域名换成实际域名；原有 `/mcp/gemini` 路径继续兼容）。客户端自动注册，凭据字段留空。若没有入口，检查 [Google 的账号和地区要求](https://support.google.com/gemini/answer/17209137)。
 2. 核对域名及数据共享提示，在知识服务页面登录已获批的员工账号，查看可读范围并确认。只接受自己刚从 Gemini 发起的授权请求。
 3. 在对话框输入 `@胡叨叨知识库` 选择该连接器，尝试“查询冷柜维修进展，并列出来源和时间”。可查询授权范围、知识、事项、Wiki 和原文。查询结果会发送给 Google，注意公司对外部模型的资料使用规定。
 
