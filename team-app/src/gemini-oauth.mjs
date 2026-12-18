@@ -4,6 +4,12 @@ import {geminiPage} from './gemini-page.mjs';
 const secret = () => randomBytes(32).toString('base64url');
 const hash = (value, encoding = 'hex') => createHash('sha256').update(value).digest(encoding);
 const scope = 'knowledge.read';
+function validScope(requested) {
+  if (!requested) return true;
+  if (typeof requested !== 'string' || requested.length > 512) return false;
+  const parts = requested.trim().split(/\s+/).filter(Boolean);
+  return parts.includes(scope) && parts.every(part => /^[\x21\x23-\x5B\x5D-\x7E]+$/.test(part));
+}
 const methods = ['client_secret_post', 'client_secret_basic', 'none'];
 const callback = /^https:\/\/oauth-redirect(?:-sandbox|-test)?\.googleusercontent\.com\/[ra]\/[a-zA-Z0-9_-]{1,256}$/;
 const grants = ['authorization_code', 'refresh_token'];
@@ -88,7 +94,7 @@ export function geminiOAuth(auth, publicUrl) {
     if (!client || !JSON.parse(client.redirects).includes(p.redirect_uri)) invalid('invalid_client');
     if (p.response_type !== 'code' || !p.state || p.state.length > 8192 ||
         p.code_challenge_method !== 'S256' || !/^[a-zA-Z0-9_-]{43}$/.test(p.code_challenge ?? '')) invalid();
-    if (p.scope && p.scope !== scope) invalid('invalid_scope');
+    if (!validScope(p.scope)) invalid('invalid_scope');
     if (p.resource && !resources.includes(p.resource)) invalid('invalid_target');
   }
 
@@ -128,7 +134,7 @@ export function geminiOAuth(auth, publicUrl) {
   function exchange(req, p) {
     const client = clientId(req, p);
     if (p.resource && !resources.includes(p.resource)) invalid('invalid_target');
-    if (p.scope && p.scope !== scope) invalid('invalid_scope');
+    if (!validScope(p.scope)) invalid('invalid_scope');
     const access = secret(), refresh = secret(), expires = Date.now() + lifetime * 1000;
     db.exec('BEGIN IMMEDIATE');
     try {
