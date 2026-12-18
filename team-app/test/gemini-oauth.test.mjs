@@ -173,3 +173,15 @@ test('Alias endpoint /mcp/hudaodao advertises its own resource metadata and serv
   assert.equal(init.result.serverInfo.name,'胡叨叨知识库');
   assert.equal(init.result.serverInfo.title,'胡叨叨知识库');
 });
+
+test('OAuth authorize and token accept Gemini client extra UI scopes when knowledge.read is included',async t=>{
+  const {request,flow,form} = await setup(t);
+  const multiScope = 'ACCESS_VIEW_MANAGE_MCP_CONTENT SHARE_THROUGH_MCP_CONVERSATION_INFO TRIGGER_TOOLS_AND_FUNCTION knowledge.read';
+  const {url,params} = await flow();
+  const multiUrl = url.replace('scope=knowledge.read','scope=' + encodeURIComponent(multiScope));
+  assert.equal((await request(multiUrl)).status,200);
+  const badUrl = url.replace('scope=knowledge.read','scope=knowledge.write');
+  assert.equal((await request(badUrl)).status,400);
+  const exchanged = await (await form({...params,scope:multiScope})).json();
+  assert.equal(exchanged.scope,'knowledge.read');
+});
