@@ -1,5 +1,9 @@
 # Changelog
 
+## v3.16.1 (2026-12-18)
+
+- 将 Skill 名称（`team-app/skill/SKILL.md`）、MCP 服务标识（`serverInfo.name` 与 `serverInfo.title`）、Gemini OAuth 受保护资源名称（`resource_name`）及 Gemini 授权页标题统一更名为「**胡叨叨知识库**」，方便员工在 Gemini 等支持 `@` 提及的客户端中直接 `@胡叨叨知识库` 调用；本机凭据钥匙串前缀与 HTTP 认证域保持不变，不影响既有登录态。
+
 ## v3.16.0 (2026-12-17)
 
 - 升级为**统一单库 + 双层标签权限召回**架构（`team-app/src/tags.mjs`、`team-app/src/unified-search.mjs`），不再需要按业务线物理分库：
