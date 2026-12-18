@@ -1,5 +1,11 @@
 # Changelog
 
+## v3.16.4 (2026-12-18)
+
+- 重构 `/account` 与 `/admin` 账号中心及管理后台界面（`team-app/src/auth-page.mjs`），并与 `/kb` 工作台、`/organization`、`/approvals` 统一顶部导航栏与链接样式：
+  - 彻底修复原先缺失 `<a>` 样式导致的原生蓝字下划线链接问题，升级为统一胶囊式顶部导航栏与快捷功能卡片入口（直达工作台、入职审核、组织与标签管理、入职进度）。
+  - 管理后台拆分「账号与审批」「知识范围」「已登录设备」「操作日志」四个分页签，新增待审批角标、按状态筛选与关键词搜索，待审批账号置顶高亮；每个账号的直接范围权限收拢至可展开抽屉，告别超长平铺下拉列表，并以结构化表格展示范围、设备与审计日志。
+
 ## v3.16.3 (2026-12-18)
 
 - 修复 Gemini 桌面端/Spark 客户端在 `/oauth/authorize` 附带内部 UI scope（如 `ACCESS_VIEW_MANAGE_MCP_CONTENT`、`SHARE_THROUGH_MCP_CONVERSATION_INFO`、`TRIGGER_TOOLS_AND_FUNCTION` 与 `knowledge.read` 空格拼接）时被 OAuth 端点返回 `400 invalid_scope` 拦截的问题：按 RFC 6749 §3.3 只要包含 `knowledge.read` 即放行并严格只签发 `knowledge.read` 只读权限。
