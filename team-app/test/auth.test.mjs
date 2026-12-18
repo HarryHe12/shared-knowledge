@@ -48,7 +48,7 @@ test('HTTP registration, browser cookie, approval, scope isolation and reader en
  }finally{await new Promise(r=>server.close(r));store.close();}
 });
 
-test('browser script compiles and password forms never fall back to GET',()=>{new Script(authPage.match(/<script>([\s\S]*)<\/script>/)[1]);assert.match(authPage,/<form id="login" method="post"/);assert.match(authPage,/<form id="register" method="post"/);});
+test('browser script compiles and password forms never fall back to GET',()=>{new Script(authPage.match(/<script>([\s\S]*)<\/script>/)[1]);assert.match(authPage,/<form id="login" method="post"/);assert.match(authPage,/<form id="register" method="post"/);assert.match(authPage,/\.topbar\s*\{/);assert.match(authPage,/\.top-nav\s+a\s*\{/);assert.match(authPage,/data-subtab="accounts"/);assert.match(authPage,/scope-drawer/);assert.doesNotMatch(authPage,/innerHTML/);});
 
 test('hard session expiry and live admin state override cached identity objects',async()=>{
  const store=new Store(':memory:');try{
