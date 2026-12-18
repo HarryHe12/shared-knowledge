@@ -154,7 +154,8 @@ test('MCP Streamable HTTP protocol, auth enforcement, and tool discovery', async
     });
     assert.equal(init.status, 200);
     assert.equal(init.json.result.protocolVersion, '2025-03-26');
-    assert.equal(init.json.result.serverInfo.name, 'shared-knowledge');
+    assert.equal(init.json.result.serverInfo.name, '胡叨叨知识库');
+    assert.equal(init.json.result.serverInfo.title, '胡叨叨知识库');
     assert.match(init.json.result.instructions, /个人偏好/);
     assert.match(init.json.result.instructions, /业务洞察/);
 
