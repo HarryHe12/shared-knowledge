@@ -1,5 +1,13 @@
 # Changelog
 
+## v3.17.0 (2026-12-20)
+
+- 新增**业务标签自动打标与存量自动聚类归并**能力（`team-app/src/auto-tagging.mjs`、`team-app/scripts/cluster-topic-tags.mjs`），员工无需手动维护 `topic_tags`：
+  - **入库后台自动打标**：设置 `TEAM_AUTO_TOPIC_TAGS=1`（支持 `auto`/`model`/`heuristic` 模式）后，未指定 `topic_tags` 的新记录与纠错记录由后台 Worker 自动归类打 1—3 个中文业务标签；优先复用同公司高频已有词表并自动过滤门店/权限标签回声，模型不可用或达重试上限时自动降级为本地规则兜底。
+  - **人工优先与租户隔离**：显式传入非空 `topic_tags` 或经 `/api/v1/records/tags` 手动改标/清空的记录自动锁定为 `manual`，后台绝不覆盖；词表读取与标签合并严格按公司（`tenant_id`）隔离，绝不放宽 `access_tags` 权限边界。
+  - **存量聚类与同义标签归并**：新增 `GET /api/v1/admin/tags/auto-status`、`POST /api/v1/admin/tags/auto-cluster`（支持 `dry_run` 预览与原子执行，仅平台管理员或公司负责人可用）及命令行工具 `cluster-topic-tags.mjs`（默认只读预演，加 `--apply` 落库），可一键回填存量无标签记录并将近义碎片标签（如「客诉」「客户投诉」→「客诉处理」）归并至统一标准主题。
+  - 更新 MCP `instructions` 与 `knowledge_save` 说明，明确 `topic_tags` 可自动提炼或留空交由服务端后台自动聚类，不再向员工追问标签。
+
 ## v3.16.4 (2026-12-18)
 
 - 重构 `/account` 与 `/admin` 账号中心及管理后台界面（`team-app/src/auth-page.mjs`），并与 `/kb` 工作台、`/organization`、`/approvals` 统一顶部导航栏与链接样式：
