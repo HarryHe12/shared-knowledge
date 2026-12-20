@@ -40,8 +40,10 @@ try {
   let loadedModel;
   const model=async(...args)=>{loadedModel??=createModel();return (await loadedModel)(...args);};
   const knowledgeMode=process.env.TEAM_CURRENT_KNOWLEDGE;
+  const autoTagEnv=process.env.TEAM_AUTO_TOPIC_TAGS;
+  const autoTopicTags=autoTagEnv==='1'||autoTagEnv==='auto'||autoTagEnv==='model'||autoTagEnv==='heuristic'?(autoTagEnv==='1'?true:autoTagEnv):false;
   const server=createKnowledgeServer(store,model,project,{authRequired:process.env.TEAM_LOCAL_VALIDATION!=='1',
-    legacyAsk:process.env.TEAM_LEGACY_ASK==='1',currentKnowledge:knowledgeMode==='backfill'?'backfill':knowledgeMode==='1'});
+    legacyAsk:process.env.TEAM_LEGACY_ASK==='1',currentKnowledge:knowledgeMode==='backfill'?'backfill':knowledgeMode==='1',autoTopicTags});
   if(process.env.TEAM_LOCAL_VALIDATION==='1'&&process.env.TEAM_HOST&&process.env.TEAM_HOST!=='127.0.0.1')throw new Error('免鉴权验证模式只允许监听本机');
   if(process.env.TEAM_HOST&&process.env.TEAM_HOST!=='127.0.0.1'&&!process.env.TEAM_PUBLIC_URL?.startsWith('https://'))throw new Error('远程部署必须设置 HTTPS 的 TEAM_PUBLIC_URL 并配置反向代理');
   server.listen(Number(process.env.TEAM_PORT??5181),process.env.TEAM_HOST??'127.0.0.1',()=>console.log('知识服务 http://127.0.0.1:'+(process.env.TEAM_PORT??5181)));

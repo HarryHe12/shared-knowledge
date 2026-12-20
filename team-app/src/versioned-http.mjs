@@ -14,7 +14,7 @@ const integer = (value, fallback, max) => {
 
 // Every client uses the same business API. Channel restrictions apply to raw
 // evidence and history as well as to generated answers, including after awaits.
-export async function versionedHttp({req, url, input, send, store, model, auth, channels, tags, chat, onboarding, bearer, cookie, sessionUser, knowledge, groupSearch}) {
+export async function versionedHttp({req, url, input, send, store, model, auth, channels, tags, autoTagger, chat, onboarding, bearer, cookie, sessionUser, knowledge, groupSearch}) {
   if (!url.pathname.startsWith('/api/v1/')) return false;
   const path = url.pathname.slice('/api/v1/'.length);
   const method = req.method;
@@ -105,6 +105,27 @@ export async function versionedHttp({req, url, input, send, store, model, auth, 
     } else if (path === 'admin/tags' && tags) {
       if (method === 'GET') result = tags.overview(user, url.searchParams.get('tenant_id') || undefined);
       else if (method === 'POST') result = tags.manage(user, input);
+    } else if (path === 'admin/tags/auto-status' && method === 'GET' && autoTagger) {
+      const requestedTenant = url.searchParams.get('tenant_id') || null;
+      const tenantId = resolveAdminTenant(auth, user, requestedTenant);
+      result = autoTagger.status(tenantId);
+    } else if (path === 'admin/tags/auto-cluster' && method === 'POST' && autoTagger) {
+      const requestedTenant = typeof input.tenant_id === 'string' && input.tenant_id.trim() ? input.tenant_id.trim() : null;
+      const tenantId = resolveAdminTenant(auth, user, requestedTenant);
+      const dryRun = input.dry_run !== undefined ? Boolean(input.dry_run) : true;
+      const backfillUntagged = input.backfill_untagged !== undefined ? Boolean(input.backfill_untagged) : true;
+      const consolidate = input.consolidate !== undefined ? Boolean(input.consolidate) : true;
+      const mode = typeof input.mode === 'string' && input.mode ? input.mode : 'auto';
+      const limit = input.limit !== undefined ? integer(input.limit, 200, 2000) : 200;
+      const modelFn = mode === 'heuristic' ? null : (system, payload) => chat.callModel(user.id, system, payload);
+      result = await autoTagger.clusterTenant({tenantId, model: modelFn, mode, backfillUntagged, consolidate, dryRun, limit});
+      if (!dryRun && (result.tagged_count > 0 || result.merged_records > 0)) {
+        auth.audit(user.id, 'tag:auto-cluster', JSON.stringify({
+          tenant_id: tenantId, tagged_count: result.tagged_count, merged_records: result.merged_records,
+          merges: result.merges.length,
+        }));
+        store.db.exec('UPDATE record_epoch SET value=value+1');
+      }
     }
   } else if (path === 'conversations') {
     if (method === 'POST') result = chat.create(user, input, context);
@@ -345,4 +366,23 @@ function importDocumentRecords(store, knowledge, user, scopeId, input) {
     records,
     knowledge_updating: knowledge?.pending(scopeId) ?? false,
   };
+}
+
+function resolveAdminTenant(auth, user, requestedTenant) {
+  if (requestedTenant) {
+    auth.organization.requireManager(user, requestedTenant);
+    return requestedTenant;
+  }
+  const account = auth.db.prepare('SELECT admin FROM accounts WHERE user_id = ?').get(user.id);
+  if (account?.admin) return null;
+  const owned = auth.db.prepare(`
+    SELECT DISTINCT m.tenant_id
+    FROM org_memberships m
+    JOIN org_tenants t ON t.id = m.tenant_id
+    WHERE m.user_id = ? AND m.active = 1 AND m.role = 'owner' AND t.active = 1
+    ORDER BY m.tenant_id
+  `).all(user.id).map(r => r.tenant_id);
+  if (owned.length === 1) return owned[0];
+  if (owned.length > 1) throw fail('您管理多家公司，请指定 tenant_id');
+  throw fail('仅平台管理员或公司负责人可操作', 403);
 }

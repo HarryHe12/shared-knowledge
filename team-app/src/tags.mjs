@@ -376,7 +376,7 @@ export class TagService {
   }
 
   /** Attach access_tags and topic_tags to a record (inside or outside a transaction). */
-  setRecordTags(recordId, {accessTagIds, topicTags} = {}) {
+  setRecordTags(recordId, {accessTagIds, topicTags, topicSource} = {}) {
     if (accessTagIds !== undefined) {
       if (!Array.isArray(accessTagIds) || !accessTagIds.length) {
         throw fail('每条记录至少须保留一个权限标签');
@@ -390,6 +390,15 @@ export class TagService {
       this.db.prepare('DELETE FROM record_topic_tags WHERE record_id=?').run(recordId);
       const ins = this.db.prepare('INSERT OR IGNORE INTO record_topic_tags(record_id, tag) VALUES(?, ?)');
       for (const topic of cleanTopics) ins.run(recordId, topic);
+      const shouldLockManual = topicSource === 'manual' || (topicSource === undefined && cleanTopics.length > 0);
+      if (shouldLockManual && hasTable(this.db, 'record_topic_jobs')) {
+        this.db.prepare(`
+          INSERT INTO record_topic_jobs(record_id, source, status, claim, retry_at, attempts, updated_at)
+          VALUES(?, 'manual', 'done', NULL, 0, 0, ?)
+          ON CONFLICT(record_id) DO UPDATE SET
+            source = 'manual', status = 'done', claim = NULL, retry_at = 0, attempts = 0, updated_at = excluded.updated_at
+        `).run(recordId, new Date().toISOString());
+      }
     }
   }
 
@@ -549,7 +558,11 @@ export class TagService {
 
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      this.setRecordTags(record.id, {accessTagIds: nextAccessIds, topicTags: nextTopicTags});
+      this.setRecordTags(record.id, {
+        accessTagIds: nextAccessIds,
+        topicTags: nextTopicTags,
+        topicSource: nextTopicTags !== undefined ? 'manual' : undefined,
+      });
       if (hasTable(this.db, 'embeddings')) this.db.exec('DELETE FROM embeddings');
       this.db.exec('UPDATE record_epoch SET value=value+1');
       this.auth.audit(user.id, 'tag:retag', JSON.stringify({
