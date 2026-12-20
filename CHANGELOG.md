@@ -1,5 +1,13 @@
 # Changelog
 
+## v3.17.0 (2026-12-20)
+
+- 落地统一主库后端 **3 层防重复导入** 改造（`team-app/src/store.mjs`、`team-app/src/document-import.mjs`、`team-app/src/versioned-http.mjs`）：
+  - **规范化内容指纹表（`record_content_hashes`）**：计算 `sha256(标准化正文)` 前自动剥离 `导入批次：xxxxxxxx` 随机头部、BOM/CRLF 及首尾空白差异，按规范化 `access_scope_key`（排序后的有效 `access_tags` 集合）建立指纹索引；同一有效权限标签集内命中未撤回/未删除记录时，**静默跳过并返回原记录**（HTTP 200，`deduplicated: true`，附原 `id` / `recorded_at` / `author_id` / `version`），绝不插入重复行；覆盖更新仍走 `/api/v1/correct` 等显式版本演进路径，并同步联动 `correct` / `purge` / `records/tags` 更新指纹。
+  - **确定性分段批次号**：将 `splitDocumentChunks` 中的随机 `batchTag` 改为基于正文 `sha256(clean).slice(0, 8)` 的确定性哈希前缀，确保字节相同的同一份大文件多次解析切分后各节正文与哈希完全一致。
+  - **打通 `documents/import` 与双层标签**：`POST /api/v1/documents/import` 与 `POST /api/v1/documents/parse` 支持传入 `access_tags` / `topic_tags`（保持旧 `scope_id` 向后兼容），统一路由至 `store.addUnified` 与全局指纹去重校验，并返回逐条 `deduplicated` 状态与 `created_count` / `deduplicated_count`。
+  - **存量幂等回填**：`Store` 初始化时自动幂等补齐已有记录的内容指纹，并新增独立运维回填脚本 `team-app/scripts/backfill-content-hashes.mjs`（支持 `--dry-run`）。
+
 ## v3.16.4 (2026-12-18)
 
 - 重构 `/account` 与 `/admin` 账号中心及管理后台界面（`team-app/src/auth-page.mjs`），并与 `/kb` 工作台、`/organization`、`/approvals` 统一顶部导航栏与链接样式：

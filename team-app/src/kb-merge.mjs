@@ -412,6 +412,9 @@ export function mergeStoreKb({
           for (const rid of retag.recordIds) {
             insertAccess.run(rid, retag.tagId);
             for (const topic of retag.topicTags) insertTopic.run(rid, topic);
+            if (hasTable(store.db, 'record_content_hashes')) {
+              store.db.prepare('DELETE FROM record_content_hashes WHERE record_id=?').run(rid);
+            }
             existingRetagged += 1;
           }
         }
@@ -419,6 +422,7 @@ export function mergeStoreKb({
         if (hasTable(store.db, 'embeddings')) store.db.exec('DELETE FROM embeddings');
         store.db.exec('UPDATE record_epoch SET value=value+1');
         store.db.exec('COMMIT');
+        store.backfillContentHashes();
       } catch (error) {
         store.db.exec('ROLLBACK');
         throw error;
