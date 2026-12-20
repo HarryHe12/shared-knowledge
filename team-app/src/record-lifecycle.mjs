@@ -1,4 +1,4 @@
-import {terms} from './store.mjs';
+import {contentFingerprint, terms} from './store.mjs';
 const fail=(message,status=400)=>Object.assign(new Error(message),{status});
 export function setup(db){db.exec(`
  CREATE TABLE IF NOT EXISTS record_epoch(value INTEGER NOT NULL);
@@ -35,25 +35,31 @@ export function mutate(store,user,project,input,action,hash,options={}){
   if(events.length&&input.changes===undefined)throw fail('原记录含事项，请显式提供完整changes（可为空数组以撤销）');
   store.validateChanges(user,project,input.changes??[]);
  }
- if(action==='purge'){
-  if(record.idempotency)db.prepare('INSERT OR IGNORE INTO erased_writes VALUES(?,?)').run(record.author_id,hash(record.idempotency));
-  db.prepare('DELETE FROM events WHERE record_id=?').run(record.id);
-  db.prepare('DELETE FROM record_revisions WHERE record_id=?').run(record.id);
-  db.prepare('DELETE FROM record_lifecycle WHERE record_id=?').run(record.id);
-  db.prepare('DELETE FROM record_search WHERE id=?').run(record.id);
-  if(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='record_access_tags'").get()){
-   db.prepare('DELETE FROM record_access_tags WHERE record_id=?').run(record.id);
-   db.prepare('DELETE FROM record_topic_tags WHERE record_id=?').run(record.id);
-  }
-  db.prepare('DELETE FROM records WHERE id=?').run(record.id);
-  db.prepare('DELETE FROM items WHERE project_id=? AND NOT EXISTS(SELECT 1 FROM events WHERE item_id=items.id)').run(project);
- }else{
-  db.prepare('INSERT INTO record_revisions VALUES(?,?,?,?,?)').run(record.id,meta.version,JSON.stringify({record,events,deleted:meta.deleted}),new Date().toISOString(),action);
-  if(action==='correct'){
-   db.prepare('UPDATE records SET text=?,occurred_at=? WHERE id=?').run(input.text,at,record.id);
+  if(action==='purge'){
+   if(record.idempotency)db.prepare('INSERT OR IGNORE INTO erased_writes VALUES(?,?)').run(record.author_id,hash(record.idempotency));
    db.prepare('DELETE FROM events WHERE record_id=?').run(record.id);
-   store.insertChanges(project,record.id,input.changes??[]);
-  }
+   db.prepare('DELETE FROM record_revisions WHERE record_id=?').run(record.id);
+   db.prepare('DELETE FROM record_lifecycle WHERE record_id=?').run(record.id);
+   db.prepare('DELETE FROM record_search WHERE id=?').run(record.id);
+   if(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='record_content_hashes'").get()){
+    db.prepare('DELETE FROM record_content_hashes WHERE record_id=?').run(record.id);
+   }
+   if(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='record_access_tags'").get()){
+    db.prepare('DELETE FROM record_access_tags WHERE record_id=?').run(record.id);
+    db.prepare('DELETE FROM record_topic_tags WHERE record_id=?').run(record.id);
+   }
+   db.prepare('DELETE FROM records WHERE id=?').run(record.id);
+   db.prepare('DELETE FROM items WHERE project_id=? AND NOT EXISTS(SELECT 1 FROM events WHERE item_id=items.id)').run(project);
+  }else{
+   db.prepare('INSERT INTO record_revisions VALUES(?,?,?,?,?)').run(record.id,meta.version,JSON.stringify({record,events,deleted:meta.deleted}),new Date().toISOString(),action);
+   if(action==='correct'){
+    db.prepare('UPDATE records SET text=?,occurred_at=? WHERE id=?').run(input.text,at,record.id);
+    if(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='record_content_hashes'").get()){
+     db.prepare('UPDATE record_content_hashes SET content_hash=? WHERE record_id=?').run(contentFingerprint(input.text),record.id);
+    }
+    db.prepare('DELETE FROM events WHERE record_id=?').run(record.id);
+    store.insertChanges(project,record.id,input.changes??[]);
+   }
   const deleted=action==='withdraw'?1:0;
   db.prepare('INSERT OR REPLACE INTO record_lifecycle VALUES(?,?,?)').run(record.id,meta.version+1,deleted);
   db.prepare('DELETE FROM record_search WHERE id=?').run(record.id);

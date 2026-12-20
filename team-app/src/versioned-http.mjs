@@ -4,6 +4,7 @@ import {extractDraft} from './extract-draft.mjs';
 import {currentWiki, listScopeWiki} from './knowledge-wiki.mjs';
 import {deriveChunkIdempotencyKey, MAX_CHUNKS_PER_IMPORT, parseUploadedDocument, splitDocumentChunks} from './document-import.mjs';
 import {searchUnified} from './unified-search.mjs';
+import {normalizeTopicTags} from './tags.mjs';
 
 const fail = (message, status = 400) => Object.assign(new Error(message), {status});
 const integer = (value, fallback, max) => {
@@ -153,14 +154,35 @@ export async function versionedHttp({req, url, input, send, store, model, auth, 
       }
     }
   } else if (path === 'documents/parse' && method === 'POST') {
-    const id = scope();
-    authorize(id, true);
-    result = await parseUploadedDocument(input);
-    authorize(id, true);
+    const explicitScope = optionalScope();
+    if (tags && (input.access_tags !== undefined || !explicitScope)) {
+      current();
+      const assertWritableTags = () => {
+        if (input.access_tags !== undefined) {
+          tags.resolveRequestedAccessTags(user, input.access_tags, {channel, readOnly: false, write: true});
+        } else if (!tags.userTags(user, {channel, readOnly: false}).some(t => t.role === 'writer')) {
+          throw fail('当前账号没有可写入的权限标签', 403);
+        }
+      };
+      assertWritableTags();
+      result = await parseUploadedDocument(input);
+      assertWritableTags();
+    } else {
+      const id = scope();
+      authorize(id, true);
+      result = await parseUploadedDocument(input);
+      authorize(id, true);
+    }
   } else if (path === 'documents/import' && method === 'POST') {
-    const id = scope();
-    authorize(id, true);
-    result = importDocumentRecords(store, knowledge, user, id, input);
+    const explicitScope = optionalScope();
+    if (tags && (input.access_tags !== undefined || !explicitScope)) {
+      current();
+      result = importDocumentRecords(store, knowledge, tags, user, null, input, {channel});
+    } else {
+      const id = scope();
+      authorize(id, true);
+      result = importDocumentRecords(store, knowledge, tags, user, id, input, {channel});
+    }
   } else if (path === 'get-records' && method === 'POST') {
     const explicitScope = optionalScope();
     if (!explicitScope && tags) {
@@ -298,10 +320,11 @@ async function wikiResults(store, user, ids, query) {
   }))};
 }
 
-function importDocumentRecords(store, knowledge, user, scopeId, input) {
+function importDocumentRecords(store, knowledge, tags, user, scopeId, input, {channel = null} = {}) {
   if (typeof input.idempotency_key !== 'string' || !input.idempotency_key.trim() || input.idempotency_key.length > 128) {
     throw fail('请提供1—128字符的幂等标识');
   }
+  const topicTags = input.topic_tags !== undefined ? normalizeTopicTags(input.topic_tags) : undefined;
   let chunkTexts;
   if (Array.isArray(input.chunks)) {
     if (!input.chunks.length || input.chunks.length > MAX_CHUNKS_PER_IMPORT) {
@@ -322,27 +345,64 @@ function importDocumentRecords(store, knowledge, user, scopeId, input) {
     throw fail('请提供要导入的正文或分段内容');
   }
 
+  let accessTags = null;
+  if (tags) {
+    if (input.access_tags !== undefined) {
+      accessTags = tags.resolveRequestedAccessTags(user, input.access_tags, {channel, readOnly: false, write: true}).map(t => t.id);
+    } else if (scopeId) {
+      accessTags = [tags.ensureScopeTag(scopeId)];
+    } else {
+      accessTags = [tags.suggestAccessTag(user, chunkTexts[0], {channel}).tag.id];
+    }
+  }
+
   const total = chunkTexts.length;
+  let createdCount = 0;
+  let deduplicatedCount = 0;
   const records = chunkTexts.map((text, idx) => {
     const idempotency = deriveChunkIdempotencyKey(input.idempotency_key, idx + 1, total);
-    const saved = store.add(user, scopeId, {
-      text,
-      changes: [],
-      occurred_at: input.occurred_at,
-      idempotency,
-    });
+    const saved = tags
+      ? store.addUnified(user, {
+          text,
+          changes: [],
+          occurred_at: input.occurred_at,
+          idempotency,
+          access_tags: accessTags,
+          topic_tags: topicTags,
+        }, {channel})
+      : store.add(user, scopeId, {
+          text,
+          changes: [],
+          occurred_at: input.occurred_at,
+          idempotency,
+          topic_tags: topicTags,
+        });
+    const deduplicated = Boolean(saved.deduplicated);
+    if (deduplicated) deduplicatedCount++;
+    else createdCount++;
     return {
       id: saved.id,
-      version: saved.version,
+      author_id: saved.author_id,
+      project_id: saved.project_id,
+      version: saved.version ?? 1,
       occurred_at: saved.occurred_at,
       recorded_at: saved.recorded_at,
       char_count: text.length,
+      deduplicated,
+      ...(saved.access_tags ? {access_tags: saved.access_tags} : {}),
+      ...(saved.topic_tags ? {topic_tags: saved.topic_tags} : {}),
     };
   });
+  const resolvedScopeId = scopeId ?? records[0]?.project_id ?? null;
+  const responseAccessTags = records[0]?.access_tags;
   return {
-    scope_id: scopeId,
-    created_count: records.length,
+    scope_id: resolvedScopeId,
+    ...(responseAccessTags ? {access_tags: responseAccessTags} : {}),
+    ...(topicTags !== undefined ? {topic_tags: topicTags} : {}),
+    created_count: createdCount,
+    deduplicated_count: deduplicatedCount,
+    deduplicated: createdCount === 0 && deduplicatedCount > 0,
     records,
-    knowledge_updating: knowledge?.pending(scopeId) ?? false,
+    knowledge_updating: resolvedScopeId ? (knowledge?.pending(resolvedScopeId) ?? false) : Boolean(store.knowledge),
   };
 }

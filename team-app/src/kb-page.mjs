@@ -1727,10 +1727,22 @@ export const kbPage = String.raw`<!doctype html>
         $('manual-body-input').value = '';
         const targetScope = state.scopes.find(s => s.id === targetScopeId);
         const firstId = res.records?.[0]?.id?.slice(0, 8) || '';
-        showToast(
-          '已成功存入「' + (targetScope?.name || '') + '」（共 ' + res.created_count + ' 条，首条 ' + firstId + '）' +
-          (res.knowledge_updating ? '；后台正在整理最新 Wiki…' : '')
-        );
+        const dedupCount = Number(res.deduplicated_count || 0);
+        if (res.created_count === 0 && dedupCount > 0) {
+          showToast(
+            '「' + (targetScope?.name || '') + '」已存在相同内容，已跳过重复导入（共 ' + dedupCount + ' 条，命中原记录 ' + firstId + '）'
+          );
+        } else if (dedupCount > 0) {
+          showToast(
+            '已存入「' + (targetScope?.name || '') + '」（新增 ' + res.created_count + ' 条，跳过重复 ' + dedupCount + ' 条，首条 ' + firstId + '）' +
+            (res.knowledge_updating ? '；后台正在整理最新 Wiki…' : '')
+          );
+        } else {
+          showToast(
+            '已成功存入「' + (targetScope?.name || '') + '」（共 ' + res.created_count + ' 条，首条 ' + firstId + '）' +
+            (res.knowledge_updating ? '；后台正在整理最新 Wiki…' : '')
+          );
+        }
         state.activeScopeId = targetScopeId;
         state.activeTab = 'docs';
         await loadScopeData(targetScopeId);

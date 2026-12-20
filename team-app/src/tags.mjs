@@ -1,5 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {federationIdentity} from './federation.mjs';
+import {computeAccessScopeKey} from './store.mjs';
 
 const fail = (message, status = 400) => Object.assign(new Error(message), {status});
 export const UNIFIED_PROJECT_ID = '__unified__';
@@ -550,6 +551,10 @@ export class TagService {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       this.setRecordTags(record.id, {accessTagIds: nextAccessIds, topicTags: nextTopicTags});
+      if (nextAccessIds && hasTable(this.db, 'record_content_hashes')) {
+        this.db.prepare('UPDATE record_content_hashes SET access_scope_key=? WHERE record_id=?')
+          .run(computeAccessScopeKey(record.project_id, nextAccessIds), record.id);
+      }
       if (hasTable(this.db, 'embeddings')) this.db.exec('DELETE FROM embeddings');
       this.db.exec('UPDATE record_epoch SET value=value+1');
       this.auth.audit(user.id, 'tag:retag', JSON.stringify({

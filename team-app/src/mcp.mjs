@@ -399,14 +399,16 @@ async function runTool(name, rawArgs, {store, auth, tags, chat, knowledge, princ
       }, {channel});
       return {
         saved: true,
+        deduplicated: Boolean(record.deduplicated),
         scope_reason: 'access_tags',
         knowledge_updating: Boolean(store.knowledge),
         record: {
           id: record.id,
+          author_id: record.author_id,
           scope_id: record.project_id,
           access_tags: record.access_tags,
           topic_tags: record.topic_tags,
-          author: user.name,
+          author: record.deduplicated ? (store.db.prepare('SELECT name FROM users WHERE id=?').get(record.author_id)?.name ?? user.name) : user.name,
           version: record.version ?? 1,
           occurred_at: record.occurred_at,
           recorded_at: record.recorded_at,
@@ -445,14 +447,16 @@ async function runTool(name, rawArgs, {store, auth, tags, chat, knowledge, princ
         }, {channel});
         return {
           saved: true,
+          deduplicated: Boolean(record.deduplicated),
           scope_reason: suggested.reason,
           knowledge_updating: Boolean(store.knowledge),
           record: {
             id: record.id,
+            author_id: record.author_id,
             scope_id: record.project_id,
             access_tags: record.access_tags,
             topic_tags: record.topic_tags,
-            author: user.name,
+            author: record.deduplicated ? (store.db.prepare('SELECT name FROM users WHERE id=?').get(record.author_id)?.name ?? user.name) : user.name,
             version: record.version ?? 1,
             occurred_at: record.occurred_at,
             recorded_at: record.recorded_at,
@@ -472,14 +476,16 @@ async function runTool(name, rawArgs, {store, auth, tags, chat, knowledge, princ
     const recTags = tags ? tags.recordTagsMap([record.id]).get(record.id) : null;
     return {
       saved: true,
+      deduplicated: Boolean(record.deduplicated),
       scope_reason: scopeReason,
       knowledge_updating: Boolean(store.knowledge),
       record: {
         id: record.id,
+        author_id: record.author_id,
         scope_id: target.id,
         scope_name: target.name,
         ...(recTags ? {access_tags: recTags.access_tags, topic_tags: recTags.topic_tags} : {}),
-        author: user.name,
+        author: record.deduplicated ? (store.db.prepare('SELECT name FROM users WHERE id=?').get(record.author_id)?.name ?? user.name) : user.name,
         version: record.version ?? 1,
         occurred_at: record.occurred_at,
         recorded_at: record.recorded_at,

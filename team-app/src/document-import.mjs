@@ -1,4 +1,4 @@
-import {createHash, randomUUID} from 'node:crypto';
+import {createHash} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -531,7 +531,7 @@ export function splitDocumentChunks(text, {title = '', filename = '', maxChars =
     }
   }
 
-  const batchTag = randomUUID().slice(0, 8);
+  const batchTag = createHash('sha256').update(clean, 'utf8').digest('hex').slice(0, 8);
   const reserveHeader = 180 + displayTitle.length + filename.length;
   const bodyLimit = Math.max(1000, maxChars - reserveHeader);
 
