@@ -109,7 +109,7 @@ test('Even for an administrator with writer rights Gemini reads evidence only, n
   const init = await (await rpc(token,'initialize',{protocolVersion:'2025-11-25'})).json();
   assert.equal(init.result.protocolVersion,'2025-11-25');
   const {result:{tools}} = await (await rpc(token,'tools/list')).json();
-  assert.deepEqual(tools.map(tool=>tool.name).sort(),['knowledge_get_records','knowledge_scopes','knowledge_search','knowledge_state','knowledge_wiki']);
+  assert.deepEqual(tools.map(tool=>tool.name).sort(),['knowledge_get_records','knowledge_scopes','knowledge_search']);
   assert.ok(tools.every(tool=>tool.annotations.readOnlyHint));
   assert.equal(JSON.parse((await call('knowledge_scopes')).result.content[0].text).scopes[0].role,'reader');
   assert.match((await call('knowledge_search',{query:'蓝色冷柜'})).result.content[0].text,/蓝色冷柜周五检修/);
