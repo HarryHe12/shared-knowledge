@@ -161,14 +161,14 @@ node team-app/scripts/merge-store-kb.mjs \
 
 知识服务在现有 HTTP 端口上挂载标准 **MCP Streamable HTTP** 端点 `POST /mcp`（JSON-RPC 2.0，支持协议版本 `2025-03-26` 与 `2024-11-05`），通过 `Authorization: Bearer <token>` 复用现有员工会话与范围权限，**不暴露** `/admin` 或 `/onboarding` 等管理接口。
 
-暴露的 6 个核心工具：
+默认暴露的 4 个核心工具（紧凑 JSON 输出，大幅节省上下文 Token）：
 
-- `knowledge_scopes`：查看当前账号及全部可访问知识范围与更新状态。
-- `knowledge_search`：跨授权范围检索知识（自动生效最新覆盖，支持 `as_of`、`strategy`、`limit`、`depth`）。
-- `knowledge_save`：沉淀有复用价值的业务洞察、门店经验、规则/价格/时间变更、重要决策与工作进展（未传 `scope_id` 时按关键词与岗位自动推导落点）。协议 `instructions` 与工具描述内置了“个人记忆 vs 团队知识库”边界：个人偏好、寒暄闲聊、一次性碎碎念交给宿主 Agent 自身长期记忆，不写入团队库。
-- `knowledge_state`：查询授权范围内已登记事项的最新状态与依据原文。
-- `knowledge_wiki`：原始证据不足时补查按范围编译的 Wiki 整理稿及原文版本。
-- `knowledge_get_records`：按记录 ID 展开指定范围内的完整原文。
+- `knowledge_search`：跨授权范围统一检索知识（默认最多返回 8 条，≤400 字短记录直接返回原文，长记录返回围绕命中关键词截取的紧凑片段并标注 `truncated: true` 与 `text_length`；明确需要直接读取完整原文时传 `include_full_text: true`）。
+- `knowledge_get_records`：按记录 ID 列表精准展开完整原文。
+- `knowledge_save`：沉淀有复用价值的业务洞察、门店经验、规则/价格/时间变更、重要决策与工作进展（未传 `access_tags` / `scope_id` 时按关键词与岗位自动推导落点）。协议 `instructions` 与工具描述内置了“个人记忆 vs 团队知识库”边界：个人偏好、寒暄闲聊、一次性碎碎念交给宿主 Agent 自身长期记忆，不写入团队库。
+- `knowledge_scopes`：查看当前账号身份、已授权的权限标签（`access_tags`）、可见业务主题标签（`topic_tags`）及知识范围状态。
+
+历史工具 `knowledge_state` 与 `knowledge_wiki` 默认从 `tools/list` 隐藏以减少提示词占用（如确需暴露可设环境变量 `TEAM_MCP_LEGACY_TOOLS=1`）；底层 `tools/call` 仍保持静默兼容，已登录客户端无需重新登录即可平滑同步。
 
 最小配置步骤（以 WorkBuddy 为例）：
 
