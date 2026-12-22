@@ -1,5 +1,11 @@
 # Changelog
 
+## v3.16.5 (2026-12-22)
+
+- 精简远程 MCP（`/mcp`、`/mcp/gemini`、`/mcp/hudaodao`）工具集与检索返回体，大幅降低客户端上下文 Token 消耗且保持已登录账号零重登平滑过渡（`team-app/src/mcp.mjs`）：
+  - **默认精简为 4 个核心工具**（`knowledge_search`、`knowledge_get_records`、`knowledge_save`、`knowledge_scopes`；Gemini 只读端为前 3 个读工具），默认在 `tools/list` 中隐藏 `knowledge_wiki` 与 `knowledge_state`（仍可通过环境变量 `TEAM_MCP_LEGACY_TOOLS=1` 按需开启，且底层 `tools/call` 对旧缓存客户端保持静默兼容）。
+  - **双模式检索（默认紧凑片段 + 按需看全文）**：`knowledge_search` 取消重复的 `results` 副本与 JSON 格式化缩进、默认 `limit` 调整为 `8`，对超过 400 字的长记录默认截取围绕命中关键词的紧凑片段并标注 `truncated: true` 与 `text_length`（短记录直接返回完整原文）；同时支持在 `knowledge_search` 中传 `include_full_text: true` 一步直出全文，或继续用 `knowledge_get_records` 按 ID 精准展开完整原文。
+
 ## v3.16.4 (2026-12-18)
 
 - 重构 `/account` 与 `/admin` 账号中心及管理后台界面（`team-app/src/auth-page.mjs`），并与 `/kb` 工作台、`/organization`、`/approvals` 统一顶部导航栏与链接样式：

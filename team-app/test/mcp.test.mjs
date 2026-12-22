@@ -174,21 +174,37 @@ test('MCP Streamable HTTP protocol, auth enforcement, and tool discovery', async
     assert.deepEqual(batch.json[0].result, {});
     assert.equal(batch.json[1].error.code, -32601);
 
-    // tools/list returns exactly the 6 knowledge tools and zero admin tools
+    // tools/list returns the 4 lean core knowledge tools by default (no Wiki/state clutter, zero admin tools)
     const listed = await rpc(env.baseUrl, issued.token, {jsonrpc: '2.0', id: 2, method: 'tools/list'});
     assert.equal(listed.status, 200);
     const names = listed.json.result.tools.map(t => t.name);
     assert.deepEqual(names, [
-      'knowledge_scopes',
       'knowledge_search',
-      'knowledge_save',
-      'knowledge_state',
-      'knowledge_wiki',
       'knowledge_get_records',
+      'knowledge_save',
+      'knowledge_scopes',
     ]);
     const saveTool = listed.json.result.tools.find(t => t.name === 'knowledge_save');
     assert.match(saveTool.description, /何时不要调用/);
     assert.match(saveTool.description, /业务洞察/);
+
+    // Opt-in TEAM_MCP_LEGACY_TOOLS=1 exposes knowledge_state and knowledge_wiki
+    const prevLegacy = process.env.TEAM_MCP_LEGACY_TOOLS;
+    try {
+      process.env.TEAM_MCP_LEGACY_TOOLS = '1';
+      const legacyListed = await rpc(env.baseUrl, issued.token, {jsonrpc: '2.0', id: 3, method: 'tools/list'});
+      assert.deepEqual(legacyListed.json.result.tools.map(t => t.name), [
+        'knowledge_search',
+        'knowledge_get_records',
+        'knowledge_save',
+        'knowledge_scopes',
+        'knowledge_state',
+        'knowledge_wiki',
+      ]);
+    } finally {
+      if (prevLegacy === undefined) delete process.env.TEAM_MCP_LEGACY_TOOLS;
+      else process.env.TEAM_MCP_LEGACY_TOOLS = prevLegacy;
+    }
 
     // DELETE /mcp with valid token -> 204
     const delRes = await fetch(`${env.baseUrl}/mcp`, {
@@ -254,14 +270,19 @@ test('MCP owner end-to-end save, search, state, get_records, wiki, and store ACL
     }));
     assert.equal(save2.record.scope_id, env.scopes.scope2Staff.id);
 
-    // Owner searches across all scopes and finds both stores
-    const ownerSearch = parseToolPayload(await rpc(env.baseUrl, ownerToken, {
+    // Owner searches across all scopes and finds both stores (compact JSON, no duplicate results)
+    const ownerSearchRpc = await rpc(env.baseUrl, ownerToken, {
       jsonrpc: '2.0', id: 5, method: 'tools/call',
       params: {name: 'knowledge_search', arguments: {query: '冷柜 烤箱'}},
-    }));
-    const ownerHitIds = ownerSearch.results.flatMap(r => r.records.map(rec => rec.id));
+    });
+    assert.ok(!ownerSearchRpc.json.result.content[0].text.includes('\n  '));
+    const ownerSearch = parseToolPayload(ownerSearchRpc);
+    assert.equal(ownerSearch.results, undefined);
+    const ownerHitIds = ownerSearch.records.map(rec => rec.id);
     assert.ok(ownerHitIds.includes(save1.record.id));
     assert.ok(ownerHitIds.includes(save2.record.id));
+    // Short records are returned in full without truncation
+    assert.equal(ownerSearch.records.find(rec => rec.id === save1.record.id).truncated, undefined);
 
     // get_records expands full text
     const expanded = parseToolPayload(await rpc(env.baseUrl, ownerToken, {
@@ -312,7 +333,7 @@ test('MCP owner end-to-end save, search, state, get_records, wiki, and store ACL
       jsonrpc: '2.0', id: 10, method: 'tools/call',
       params: {name: 'knowledge_search', arguments: {query: '冷柜'}},
     }));
-    const staffHitIds = staffSearch.results.flatMap(r => r.records.map(rec => rec.id));
+    const staffHitIds = staffSearch.records.map(rec => rec.id);
     assert.ok(!staffHitIds.includes(save2.record.id));
 
     const staffCrossStore = await rpc(env.baseUrl, staffToken, {
@@ -334,6 +355,60 @@ test('MCP owner end-to-end save, search, state, get_records, wiki, and store ACL
   } finally {
     if (prevWikiDir === undefined) delete process.env.TEAM_WIKI_DIR;
     else process.env.TEAM_WIKI_DIR = prevWikiDir;
+    await env.close();
+  }
+});
+
+test('MCP knowledge_search defaults to keyword-centered snippets for long docs and supports full-text modes', async () => {
+  const env = await setupEnv();
+  try {
+    const ownerToken = issueMcpToken(env.auth, {email: 'owner@example.test'}).token;
+    const prefix = '一店日常巡检记录背景说明。'.repeat(60);
+    const middle = '【关键指标】周六午市招牌肥牛锅售出 186 份，退单率降至 0.4%，后厨出餐均时 6.5 分钟。';
+    const suffix = '附注：常规清洁与物料盘点按标准班次执行。'.repeat(60);
+    const longDoc = `${prefix}\n${middle}\n${suffix}`;
+    assert.ok(longDoc.length > 1500);
+
+    const saved = parseToolPayload(await rpc(env.baseUrl, ownerToken, {
+      jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: {
+        name: 'knowledge_save',
+        arguments: {text: longDoc, idempotency_key: 'mcp-long-doc-1'},
+      },
+    }));
+
+    // 1. Default search returns a compact snippet centered around the matched term
+    const snippetRes = parseToolPayload(await rpc(env.baseUrl, ownerToken, {
+      jsonrpc: '2.0', id: 2, method: 'tools/call',
+      params: {name: 'knowledge_search', arguments: {query: '肥牛锅 退单率'}},
+    }));
+    assert.equal(snippetRes.records.length, 1);
+    const hit = snippetRes.records[0];
+    assert.equal(hit.id, saved.record.id);
+    assert.equal(hit.truncated, true);
+    assert.equal(hit.text_length, longDoc.length);
+    assert.equal(snippetRes.coverage.snippet_mode, true);
+    assert.equal(snippetRes.coverage.limit, 8);
+    assert.ok(hit.text.includes('招牌肥牛锅'));
+    assert.ok(hit.text.length < 430);
+
+    // 2. include_full_text: true returns complete original text in one shot
+    const fullSearchRes = parseToolPayload(await rpc(env.baseUrl, ownerToken, {
+      jsonrpc: '2.0', id: 3, method: 'tools/call',
+      params: {name: 'knowledge_search', arguments: {query: '肥牛锅 退单率', include_full_text: true}},
+    }));
+    assert.equal(fullSearchRes.records.length, 1);
+    assert.equal(fullSearchRes.records[0].truncated, undefined);
+    assert.equal(fullSearchRes.records[0].text, longDoc);
+
+    // 3. knowledge_get_records expands the full original text by ID
+    const expanded = parseToolPayload(await rpc(env.baseUrl, ownerToken, {
+      jsonrpc: '2.0', id: 4, method: 'tools/call',
+      params: {name: 'knowledge_get_records', arguments: {ids: [saved.record.id]}},
+    }));
+    assert.equal(expanded.records.length, 1);
+    assert.equal(expanded.records[0].text, longDoc);
+  } finally {
     await env.close();
   }
 });
