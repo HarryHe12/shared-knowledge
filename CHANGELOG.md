@@ -1,5 +1,11 @@
 # Changelog
 
+## v3.16.6 (2026-12-23)
+
+- 修复 Gemini 只读连接器在自动续期时容易掉线的问题（`team-app/src/gemini-oauth.mjs`）：
+  - 在 `grant_type=refresh_token` 续期时保留既有 `refresh_token` 不做强制单次轮换（按 RFC 6749 §6 仅签发新的 `access_token`），避免 Google OpenAuth 并发刷新、超时重试或跨节点缓存读取旧刷新令牌时触发 `400 invalid_grant` 导致连接器断开；底层仍由 30 天滑动 / 90 天硬过期设备会话、`client` 绑定校验与 `/admin` 或 `/oauth/revoke` 即时撤销保障安全。
+  - 将 Gemini `access_token` 有效期从 `3600` 秒（1 小时）延长至 `28800` 秒（8 小时），降低跨国回源刷新频率。
+
 ## v3.16.5 (2026-12-22)
 
 - 精简远程 MCP（`/mcp`、`/mcp/gemini`、`/mcp/hudaodao`）工具集与检索返回体，大幅降低客户端上下文 Token 消耗且保持已登录账号零重登平滑过渡（`team-app/src/mcp.mjs`）：
