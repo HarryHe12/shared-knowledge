@@ -121,25 +121,34 @@ test('Even for an administrator with writer rights Gemini reads evidence only, n
   assert.equal((await call('knowledge_search',{query:'冷柜',scope_ids:[project.id]})).result.isError,true);
 });
 
-test('Refresh rotates both tokens, client binding and both ways of revoking apply immediately',async t=>{
+test('Refresh rotates access token while preserving refresh token for retries, client binding and both ways of revoking apply immediately',async t=>{
   const {rpc,flow,form,auth,admin} = await setup(t);
   for (const action of ['admin','oauth']) {
     const {params} = await flow();
     const first = await (await form(params)).json();
+    assert.equal(first.expires_in,28800);
     const renew = {grant_type:'refresh_token',client_id:params.client_id,refresh_token:first.refresh_token};
     assert.equal((await form({...renew,client_id:(await flow()).params.client_id})).status,400);
     const second = await (await form(renew)).json();
-    assert.equal((await form(renew)).status,400);
+    assert.equal(second.refresh_token,first.refresh_token);
+    assert.equal(second.expires_in,28800);
     assert.equal((await rpc(first.access_token,'ping')).status,401);
     assert.equal((await rpc(second.access_token,'ping')).status,200);
+    const retryRes = await form(renew);
+    assert.equal(retryRes.status,200);
+    const third = await retryRes.json();
+    assert.equal(third.refresh_token,first.refresh_token);
+    assert.notEqual(third.access_token,second.access_token);
+    assert.equal((await rpc(second.access_token,'ping')).status,401);
+    assert.equal((await rpc(third.access_token,'ping')).status,200);
     if (action === 'admin') {
       const device = auth.overview(admin).sessions.find(s=>s.device.includes('Gemini'));
       auth.manage(admin,{action:'revoke',id:device.hash});
     } else {
-      assert.equal((await form({client_id:params.client_id,token:second.refresh_token},{},'/oauth/revoke')).status,200);
+      assert.equal((await form({client_id:params.client_id,token:third.refresh_token},{},'/oauth/revoke')).status,200);
     }
-    assert.equal((await rpc(second.access_token,'ping')).status,401);
-    assert.equal((await form({...renew,refresh_token:second.refresh_token})).status,400);
+    assert.equal((await rpc(third.access_token,'ping')).status,401);
+    assert.equal((await form({...renew,refresh_token:third.refresh_token})).status,400);
   }
 });
 
