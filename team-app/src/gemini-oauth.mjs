@@ -13,7 +13,7 @@ function validScope(requested) {
 const methods = ['client_secret_post', 'client_secret_basic', 'none'];
 const callback = /^https:\/\/oauth-redirect(?:-sandbox|-test)?\.googleusercontent\.com\/[ra]\/[a-zA-Z0-9_-]{1,256}$/;
 const grants = ['authorization_code', 'refresh_token'];
-const lifetime = 3600;
+const lifetime = 28800;
 const invalid = (error = 'invalid_request', status = 400) => {
   throw Object.assign(new Error(error), {status});
 };
@@ -135,7 +135,8 @@ export function geminiOAuth(auth, publicUrl) {
     const client = clientId(req, p);
     if (p.resource && !resources.includes(p.resource)) invalid('invalid_target');
     if (!validScope(p.scope)) invalid('invalid_scope');
-    const access = secret(), refresh = secret(), expires = Date.now() + lifetime * 1000;
+    const access = secret(), expires = Date.now() + lifetime * 1000;
+    let refresh = secret();
     db.exec('BEGIN IMMEDIATE');
     try {
       if (p.grant_type === 'authorization_code') {
@@ -154,8 +155,11 @@ export function geminiOAuth(auth, publicUrl) {
         const grant = db.prepare('SELECT session FROM gemini_grants WHERE refresh_hash=? AND client=?')
           .get(hash(p.refresh_token ?? ''), client);
         if (!grant || auth.sessionUser(grant.session)?.status !== 'approved') invalid('invalid_grant');
-        db.prepare('UPDATE gemini_grants SET access_hash=?,refresh_hash=?,expires=? WHERE session=?')
-          .run(hash(access), hash(refresh), expires, grant.session);
+        // Keep refresh_token stable across refreshes so OpenAuth retries/concurrent refreshes
+        // do not hit invalid_grant and disconnect the connector.
+        db.prepare('UPDATE gemini_grants SET access_hash=?,expires=? WHERE session=?')
+          .run(hash(access), expires, grant.session);
+        refresh = p.refresh_token;
       } else invalid('unsupported_grant_type');
       db.exec('COMMIT');
     } catch (error) {
