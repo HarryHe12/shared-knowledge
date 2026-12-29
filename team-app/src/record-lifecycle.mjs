@@ -61,6 +61,7 @@ export function mutate(store,user,project,input,action,hash,options={}){
  }
  // Cache keys are text hashes without a record mapping; clear rather than retain stale material.
  if(db.prepare("SELECT 1 FROM sqlite_master WHERE name='embeddings'").get())db.exec('DELETE FROM embeddings');
+ store._embeddingMemCache?.clear();
  if(db.prepare("SELECT 1 FROM sqlite_master WHERE name='query_clarifications'").get())db.prepare('DELETE FROM query_clarifications WHERE project_id=?').run(project);
  db.exec('UPDATE record_epoch SET value=value+1');
  db.exec('COMMIT');

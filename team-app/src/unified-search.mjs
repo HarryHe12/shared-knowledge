@@ -1,6 +1,5 @@
-import {createHash} from 'node:crypto';
 import {terms} from './store.mjs';
-import {retrievalConfig, cosine, fuse} from './retrieval.mjs';
+import {retrievalConfig, rankAuthorizedRecords} from './retrieval.mjs';
 import {anchoredLookup} from './query-policy.mjs';
 import {normalizeTopicTags} from './tags.mjs';
 
@@ -22,22 +21,11 @@ function parseSearchOptions(input = {}) {
   return {query: input.query.trim(), limit, depth, strategy, topicTags, topicMatch};
 }
 
-async function fetchJson(url, key, body) {
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json', ...(key ? {Authorization: `Bearer ${key}`} : {})},
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(30000),
-  });
-  if (!response.ok) throw new Error(`检索服务调用失败（HTTP ${response.status}）`);
-  return response.json();
-}
-
 /**
  * Run lexical / vector / hybrid / rerank retrieval strictly over a pre-authorized record array.
  * Security invariant: no unauthorized record ever enters FTS, embedding, or rerank.
  */
-async function retrieveOverAuthorized(store, authorizedRows, query, {accessScopeFingerprint, epochCheck, options = {}}) {
+async function retrieveOverAuthorized(store, authorizedRows, query, {epochCheck, options = {}}) {
   const config = retrievalConfig(options);
   const byId = new Map(authorizedRows.map(r => [r.id, r]));
   const ids = authorizedRows.map(r => r.id);
@@ -68,58 +56,7 @@ async function retrieveOverAuthorized(store, authorizedRows, query, {accessScope
     }
   }
 
-  const notes = config.mode === 'vector' ? [] : ['中文全文 BM25'];
-  let hits = lexical;
-
-  if (config.mode !== 'bm25' && authorizedRows.length) {
-    store.db.exec('CREATE TABLE IF NOT EXISTS embeddings(cache_key TEXT PRIMARY KEY,vector TEXT NOT NULL)');
-    const embed = async text => {
-      const key = createHash('sha256')
-        .update(JSON.stringify(['unified', accessScopeFingerprint, config.embeddingUrl, config.embeddingModel, text]))
-        .digest('hex');
-      const cached = store.db.prepare('SELECT vector FROM embeddings WHERE cache_key=?').get(key);
-      if (cached) return JSON.parse(cached.vector);
-      const result = await fetchJson(config.embeddingUrl, config.embeddingKey, {
-        model: config.embeddingModel,
-        input: text,
-        encoding_format: 'float',
-      });
-      const vector = result.data?.[0]?.embedding;
-      cosine(vector, vector);
-      epochCheck();
-      store.db.prepare('INSERT OR REPLACE INTO embeddings VALUES(?,?)').run(key, JSON.stringify(vector));
-      return vector;
-    };
-    const q = await embed(query);
-    const ranked = [];
-    for (const record of authorizedRows) {
-      const vector = await embed(record.text);
-      ranked.push({...record, semantic_score: cosine(q, vector)});
-    }
-    ranked.sort((a, b) => b.semantic_score - a.semantic_score);
-    hits = config.mode === 'vector' ? ranked.slice(0, 40) : fuse([lexical, ranked.slice(0, 40)]);
-    notes.push(config.mode === 'vector' ? '向量' : '向量 + RRF');
-  }
-
-  if (config.mode === 'hybrid-rerank' && hits.length) {
-    const candidates = hits.slice(0, 60);
-    const result = await fetchJson(config.rerankUrl, config.rerankKey, {
-      model: config.rerankModel,
-      query,
-      documents: candidates.map(r => r.text),
-      top_n: Math.min(config.topK, candidates.length),
-      return_documents: false,
-    });
-    if (!Array.isArray(result.results) || !result.results.length || result.results.some(r =>
-      !Number.isInteger(r.index) || !candidates[r.index] || !Number.isFinite(r.relevance_score))) {
-      throw new Error('无效 rerank 结果');
-    }
-    hits = [...new Set([...result.results].sort((a, b) => b.relevance_score - a.relevance_score).map(r => r.index))]
-      .map(i => candidates[i]);
-    notes.push('rerank');
-  }
-
-  return {hits: hits.slice(0, config.topK), description: notes.join(' + '), mode: config.mode};
+  return rankAuthorizedRecords(store, authorizedRows, lexical, query, {config, unchanged: epochCheck});
 }
 
 function loadRecordsByIds(db, ids) {
@@ -207,8 +144,14 @@ export async function searchUnified(store, tags, user, input, {channel = null, r
       records: () => authorizedRows,
     };
     const anchored = anchoredLookup(sandboxedView, user, '__authorized__', query, {depth, limit: 12});
+    const hitById = new Map(retrievalResult.hits.map(r => [r.id, r]));
     const mergedIds = [...new Set([...retrievalResult.hits, ...anchored.hits].map(r => r.id))];
-    const matched = mergedIds.slice(0, limit).map(id => byId.get(id)).filter(Boolean);
+    const matched = mergedIds.slice(0, limit).map(id => {
+      const base = byId.get(id);
+      if (!base) return null;
+      const hit = hitById.get(id);
+      return hit?.rerank_score !== undefined ? {...base, rerank_score: hit.rerank_score} : base;
+    }).filter(Boolean);
 
     resultPayload = {
       records: matched,
@@ -218,6 +161,8 @@ export async function searchUnified(store, tags, user, input, {channel = null, r
         strategy,
         anchors: anchored.anchors,
         depth,
+        ...(retrievalResult.rerank_degraded ? {rerank_degraded: true} : {}),
+        ...(retrievalResult.rerank_filtered ? {rerank_filtered: retrievalResult.rerank_filtered} : {}),
       },
       coverage: {
         total_records: authorizedRows.length,
