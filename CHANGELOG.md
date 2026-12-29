@@ -1,5 +1,12 @@
 # Changelog
 
+## v3.17.0 (2026-12-29)
+
+- 升级混合检索与 Rerank 精排引擎以适配大规模文档/会议纪要语料（`team-app/src/retrieval.mjs`、`team-app/src/unified-search.mjs`、`team-app/src/current-knowledge.mjs`、`team-app/scripts/warmup-embeddings.mjs`）：
+  - **紧凑二进制向量缓存与内存加速**：将 `embeddings` 缓存由 JSON 字符串升级为 `Float32Array` BLOB 存储（大幅降低体积与反序列化开销，向后兼容旧版 JSON 缓存行），并增加按库隔离的内存向量缓存（记录更正/撤回/删除时同步失效）；`retrieve` 与 `searchUnified` 统一复用同一内容寻址缓存与排序管线。
+  - **批量 Embedding 与离线预热工具**：支持按 `TEAM_EMBEDDING_BATCH_SIZE`（默认 1，推荐生产/预热设为 32）批量请求向量接口；新增 `team-app/scripts/warmup-embeddings.mjs` 命令行工具（支持 `--dry-run`、`--batch-size`、`--db`），可在批量导入文档或会议听记后幂等预计算全库向量，避免首次检索超时。
+  - **Rerank 优雅降级与分数阈值过滤**：`hybrid-rerank` 模式默认开启 `TEAM_RERANK_FALLBACK=1`，当重排接口超时或返回异常时自动降级回 RRF/BM25 并标注 `rerank_degraded: true` 与 `rerank降级`，不中断检索；支持透出 `rerank_score` 及通过 `TEAM_RERANK_MIN_SCORE`（0—1）过滤低相关性噪音片段。
+
 ## v3.16.6 (2026-12-23)
 
 - 修复 Gemini 只读连接器在自动续期时容易掉线的问题（`team-app/src/gemini-oauth.mjs`）：

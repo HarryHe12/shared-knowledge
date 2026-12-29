@@ -403,7 +403,15 @@ export class CurrentKnowledge {
     const merged = [...new Map([...rankedResult.hits, ...anchors.hits].map(row => [row.id, row])).values()].slice(0, limit);
     return {
       records: merged,
-      retrieval: {mode: 'current-knowledge', strategy, ranking: rankedResult.mode, as_of: date, anchors: anchors.anchors},
+      retrieval: {
+        mode: 'current-knowledge',
+        strategy,
+        ranking: rankedResult.mode,
+        as_of: date,
+        anchors: anchors.anchors,
+        ...(rankedResult.rerank_degraded ? {rerank_degraded: true} : {}),
+        ...(rankedResult.rerank_filtered ? {rerank_filtered: rankedResult.rerank_filtered} : {}),
+      },
       coverage: {
         status: pendingCount > 0 ? 'updating' : 'current',
         ...(pendingCount > 0 ? {updating_records: pendingCount} : {}),
