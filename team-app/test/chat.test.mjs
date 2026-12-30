@@ -92,8 +92,12 @@ test('自动意图不再反问：解析失败时像问题就查询、否则直�
 test('对话式回答：自然语言 + [n] 引用，带上最近几轮聊天，模型看不到内部ID', async t => {
   const f = fixture(t), conversation = f.create();
   const one = f.store.add(f.user, f.project.id, {text: '一店冷柜坏了，师傅周二来修，报价1800'});
-  const seen = [];
+  const seen = [], rewrites = [];
   f.chat.model = async (system, input) => {
+    if (input.format === 'rewrite') {
+      rewrites.push(input);
+      return JSON.stringify({query: '冷柜维修改时间了吗'});
+    }
     seen.push(input);
     assert.equal(input.format, 'chat');
     assert.match(system, /微信聊天/);
@@ -102,9 +106,14 @@ test('对话式回答：自然语言 + [n] 引用，带上最近几轮聊天，�
   const first = await f.chat.send(f.user, conversation.id, message('冷柜什么时候修', 'query', 'h1'));
   assert.equal(first.result.answer, '冷柜周二修，报价1800。');
   assert.equal(first.result.grounded, true);
+  assert.equal(first.result.coverage.rewritten_query, undefined);
   assert.deepEqual(first.result.citations.map(row => row.id), [one.id]);
+  assert.equal(rewrites.length, 0);
   const second = await f.chat.send(f.user, conversation.id, message('改时间了吗', 'query', 'h2'));
   assert.equal(second.result.answer, '还是周二那次，没听说改时间');
+  assert.equal(rewrites.length, 1);
+  assert.equal(second.result.coverage.rewritten_query, '冷柜维修改时间了吗');
+  assert.equal(seen[1].question, '改时间了吗');
   assert.deepEqual(seen[1].history.map(turn => turn.role), ['user', 'assistant']);
   assert.equal(seen[1].history[0].text, '冷柜什么时候修');
   const {renderAnswerPrompt} = await import('../src/conversation.mjs');
