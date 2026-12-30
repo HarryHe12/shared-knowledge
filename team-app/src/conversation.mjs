@@ -193,12 +193,15 @@ function recentEvidence(view, user, scope, asOf, current) {
   return view.knowledge.evidence(scope, entries).sort((a, b) => a.order - b.order);
 }
 
-export async function scopeEvidence(view, user, scope, {question, lastAsked, asOf, today}) {
-  const found = await searchRecords(view, user, scope, {query: question, limit: 12, as_of: asOf});
-  // 追问（“那二店呢”）常常缺主语：带上一句再补查一次。
-  const followUp = lastAsked ? (await searchRecords(view, user, scope,
+export async function scopeEvidence(view, user, scope, {question, searchQuery, rewritten = false, lastAsked, asOf, today}) {
+  const effectiveQuery = searchQuery ?? question;
+  const found = await searchRecords(view, user, scope, {query: effectiveQuery, limit: 12, as_of: asOf});
+  // 改写成功时直接用独立检索词，避免旧句里的其他对象/门店污染召回；
+  // 未改写或改写降级时，保留“上一句 + 当前问句”补查兜底。
+  const followUp = !rewritten && lastAsked ? (await searchRecords(view, user, scope,
     {query: String(lastAsked).slice(0, 500) + ' ' + question, limit: 6, as_of: asOf})).records : [];
-  const recent = RECENT.test(question) ? recentEvidence(view, user, scope, asOf, asOf === today).slice(-6).reverse() : [];
+  const recent = RECENT.test(question) || RECENT.test(effectiveQuery)
+    ? recentEvidence(view, user, scope, asOf, asOf === today).slice(-6).reverse() : [];
   const state = view.knowledge && asOf !== today ? {items: [], evidence: []} : getState(view, user, scope);
   const records = [...new Map([...found.records, ...followUp, ...recent, ...state.evidence].map(row => [row.id, row])).values()];
   return {records, items: state.items, total: found.coverage.total_records};

@@ -3,6 +3,7 @@ import {randomUUID, createHash} from 'node:crypto';
 import {suggestScope, matchScope} from './scope-suggest.mjs';
 import {answerWithFallback, parseAnswer, recentHistory, scopeEvidence, interleaveEvidence} from './conversation.mjs';
 import {knowledgeDay, lookupDay} from './knowledge-facts.mjs';
+import {resolveRewriteTimeoutMs, rewriteQuery} from './query-rewrite.mjs';
 
 const fail = (message, status = 400) => Object.assign(new Error(message), {status});
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -53,6 +54,7 @@ export class ChatService {
     this.maxConcurrentPerUser = 2;
     this.maxConcurrentModels = 16;
     this.modelTimeoutMs = 120000;
+    this.queryRewriteTimeoutMs = resolveRewriteTimeoutMs(process.env.TEAM_QUERY_REWRITE_TIMEOUT_MS);
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS chat_conversations(
         seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL,
@@ -490,29 +492,51 @@ export class ChatService {
    */
   async answerConversation(view, model, user, conversation, question) {
     const knowledge = view.knowledge, today = knowledgeDay();
-    const asOf = knowledge ? lookupDay(question, undefined, today) : undefined;
     if (knowledge && conversation.scope_ids.some(scope => knowledge.pending(scope))) return {
       status: 'updating', answer: '查询范围里有新记录正在整理，稍后再查当前结论。', citations: [],
       coverage: {status: 'updating', scope_ids: conversation.scope_ids},
     };
     const history = recentHistory(this.db, conversation.id, undefined, knowledge ? this.epoch() : null);
+    const rewrite = await rewriteQuery(this.model ? model : null, question, history, {
+      today: shanghaiDay(),
+      timeoutMs: this.queryRewriteTimeoutMs,
+    });
+    const searchQuery = rewrite.query;
+    const qDay = knowledge ? lookupDay(question, undefined, today) : undefined;
+    const rDay = knowledge && rewrite.rewritten ? lookupDay(searchQuery, undefined, today) : qDay;
+    const asOf = knowledge ? (/今天|今日/.test(question) ? today : (rDay !== today ? rDay : qDay)) : undefined;
     const lastAsked = [...history].reverse().find(turn => turn.role === 'user')?.text;
     const groups = [], allItems = [], scopes = [];
     for (const scope of conversation.scope_ids) {
       const name = this.db.prepare('SELECT name FROM projects WHERE id=?').get(scope).name;
-      const group = await scopeEvidence(view, user, scope, {question, lastAsked, asOf, today});
+      const group = await scopeEvidence(view, user, scope, {
+        question,
+        searchQuery,
+        rewritten: rewrite.rewritten,
+        lastAsked,
+        asOf,
+        today,
+      });
       groups.push(conversation.scope_ids.length > 1 ? group.records.map(row => ({...row, scope_name:name})) : group.records);
       allItems.push(...group.items);
       scopes.push({id: scope, name, total_records: group.total, registered_items: group.items.length});
     }
     const evidence = interleaveEvidence(groups, MAX_EVIDENCE);
-    const coverage = {scope_ids: conversation.scope_ids, scopes, exhaustive: false, ...(knowledge ? {current_knowledge: true, as_of: asOf} : {}),
-      registered_items_only: true, registered_items: allItems.length,
-      evidence_records: evidence.length, context_truncated: groups.reduce((count, group) => count + group.length, 0) > evidence.length};
+    const coverage = {
+      scope_ids: conversation.scope_ids,
+      scopes,
+      exhaustive: false,
+      ...(knowledge ? {current_knowledge: true, as_of: asOf} : {}),
+      ...(rewrite.rewritten ? {rewritten_query: rewrite.rewritten_query} : {}),
+      registered_items_only: true,
+      registered_items: allItems.length,
+      evidence_records: evidence.length,
+      context_truncated: groups.reduce((count, group) => count + group.length, 0) > evidence.length,
+    };
     const input = {format: 'chat', question, today: shanghaiDay(), asker: user.name, history, scopes, items: allItems,
       evidence: evidence.map(row => ({...reference(row), text: row.text, ...(row.scope_name ? {scope_name: row.scope_name} : {})})), coverage};
     return answerWithFallback(model, input, evidence, process.env.TEAM_WIKI_DIR && (!knowledge || asOf === today)
-      ? () => lookupWiki(view, user, conversation.scope_ids, question) : null, MAX_EVIDENCE, reference);
+      ? () => lookupWiki(view, user, conversation.scope_ids, searchQuery) : null, MAX_EVIDENCE, reference);
   }
 
   remove(user, id, context = {}) {
