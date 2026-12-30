@@ -17,19 +17,21 @@ import {startKnowledgeWorkers} from './knowledge-wiki.mjs';
 import {geminiOAuth} from './gemini-oauth.mjs';
 import {mcpHttp} from './mcp.mjs';
 import {TagService} from './tags.mjs';
+import {createMultimodalExtractor} from './multimodal.mjs';
 
-function createChannelServices(store, model, auth, groupFetch) {
+function createChannelServices(store, model, auth, groupFetch, extractor) {
  const channels = new Channels(store, auth);
  const tags = new TagService(store, auth, channels);
  store.tags = tags;
- const chat = new ChatService(store, model, auth);
+ const chat = new ChatService(store, model, auth, {extractor});
  const groupSearch = new WeComGroupSearch(store, channels, chat, groupFetch);
  return {channels, tags, chat, groupSearch};
 }
 
-export function createKnowledgeServer(store, model, project, {authRequired = true, legacyAsk = false, allowLegacyTokens = false, currentKnowledge = false, geminiUrl = process.env.TEAM_GEMINI_OAUTH === '1' ? process.env.TEAM_PUBLIC_URL : null, groupFetch} = {}) {
+export function createKnowledgeServer(store, model, project, {authRequired = true, legacyAsk = false, allowLegacyTokens = false, currentKnowledge = false, geminiUrl = process.env.TEAM_GEMINI_OAUTH === '1' ? process.env.TEAM_PUBLIC_URL : null, groupFetch, multimodal} = {}) {
  const auth=new Auth(store,project),defaultProject=project;
- const {channels, tags, chat, groupSearch} = createChannelServices(store, model, auth, groupFetch);
+ const extractor = multimodal ?? createMultimodalExtractor();
+ const {channels, tags, chat, groupSearch} = createChannelServices(store, model, auth, groupFetch, extractor);
  const onboarding=new Onboarding(store,auth);
  const gemini=geminiOAuth(auth, authRequired ? geminiUrl : null);
  const attempts=new Map();
@@ -56,7 +58,9 @@ export function createKnowledgeServer(store, model, project, {authRequired = tru
 
    let input={};
    if(req.method==='POST'){
-    const maxBytes=['/api/v1/documents/parse','/api/v1/documents/import'].includes(url.pathname)?15000000:100000;
+    const isLargeUpload = ['/api/v1/documents/parse','/api/v1/documents/import'].includes(url.pathname) ||
+      /^\/api\/v1\/conversations\/[^/]+\/messages$/.test(url.pathname);
+    const maxBytes=isLargeUpload?15000000:100000;
     const chunks=[];let size=0;
     for await(const chunk of req){size+=chunk.length;if(size>maxBytes)throw Object.assign(new Error('请求过大'),{status:413});chunks.push(chunk);}
     try{input=JSON.parse(Buffer.concat(chunks).toString('utf8')||'{}');}catch{throw Object.assign(new Error('JSON无效'),{status:400});}
@@ -78,7 +82,7 @@ export function createKnowledgeServer(store, model, project, {authRequired = tru
     const rate=attempts.get(key)??{count:0,until:now+60000};if(rate.until<now){rate.count=0;rate.until=now+60000;}rate.count++;attempts.set(key,rate);
     if(rate.count>60)return send(429,{error:'操作过于频繁，请稍后重试'});
    }
-   if(await versionedHttp({req,url,input,send,store,model,auth,channels,tags,chat,onboarding,bearer,cookie,sessionUser,knowledge,groupSearch}))return;
+   if(await versionedHttp({req,url,input,send,store,model,auth,channels,tags,chat,onboarding,bearer,cookie,sessionUser,knowledge,groupSearch,multimodal:extractor}))return;
    if(url.pathname.startsWith('/api/auth/')){
     const action=url.pathname.slice(10);
     if(req.method==='POST'&&['register','login','device-start','device-poll'].includes(action)){

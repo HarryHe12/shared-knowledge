@@ -898,16 +898,18 @@ export const kbPage = String.raw`<!doctype html>
                 <div id="dropzone" class="dropzone" tabindex="0">
                   <div class="drop-icon">↑</div>
                   <div class="drop-title">拖拽文件到这里，或点击选择本地文件</div>
-                  <div class="drop-sub">单文件最大 10 MB · 服务端本地提取为 Markdown（不外发第三方）</div>
+                  <div id="dropzone-sub" class="drop-sub">单文件最大 10 MB · 文档本地提取为 Markdown</div>
                   <div class="format-pills">
                     <span class="format-pill">.md</span>
                     <span class="format-pill">.txt</span>
                     <span class="format-pill">.csv</span>
                     <span class="format-pill">.docx</span>
                     <span class="format-pill">.xlsx</span>
-                    <span class="format-pill">.pdf (文字版)</span>
+                    <span class="format-pill">.pdf</span>
+                    <span class="format-pill">.png / .jpg / .webp</span>
+                    <span class="format-pill">.mp3 / .wav / .m4a / .ogg / .amr</span>
                   </div>
-                  <input id="file-input" type="file" accept=".md,.markdown,.txt,.csv,.docx,.xlsx,.pdf" class="is-hidden" />
+                  <input id="file-input" type="file" accept=".md,.markdown,.txt,.csv,.docx,.xlsx,.pdf,.png,.jpg,.jpeg,.webp,.mp3,.wav,.m4a,.ogg,.amr" class="is-hidden" />
                 </div>
                 <div class="field-group">
                   <label for="file-title-input">自定义标题（留空则使用文件名）</label>
@@ -950,7 +952,7 @@ export const kbPage = String.raw`<!doctype html>
               </div>
               <div id="chunk-notice" class="notice-box is-hidden"></div>
               <div id="chunk-tabs" class="chunk-tabs is-hidden"></div>
-              <pre id="ingest-preview" class="preview-pre">选择左侧文件或填写文字后，这里会展示即将写入知识库的正文与分段计划。</pre>
+              <textarea id="ingest-preview" class="preview-pre" style="width:100%;min-height:260px;resize:vertical" aria-label="入库前预览内容" placeholder="选择左侧文件或填写文字后，这里会展示即将写入知识库的正文与分段计划。"></textarea>
               <div style="font-size:12px;color:var(--muted);line-height:1.6">
                 <strong>说明：</strong><br />
                 1. 每次提交使用独立幂等键，重试不会造成重复入库；<br />
@@ -1021,6 +1023,7 @@ export const kbPage = String.raw`<!doctype html>
       parsedFile: null,
       previewChunkIdx: 0,
       draftKey: '',
+      multimodal: {ocr: false, pdf_ocr: false, asr: false},
       wikiPollTimer: null,
     };
 
@@ -1581,17 +1584,25 @@ export const kbPage = String.raw`<!doctype html>
           $('preview-badge').textContent = '等待选择文件';
           $('preview-badge').className = 'badge badge-read';
           notice.classList.add('is-hidden');
+          notice.classList.remove('warn');
           tabs.classList.add('is-hidden');
-          $('ingest-preview').textContent = '拖拽或选择左侧文件后，服务端会在本地提取 Markdown 内容并展示在这里，确认后再存入。';
+          $('ingest-preview').readOnly = true;
+          $('ingest-preview').value = '';
+          $('ingest-preview').placeholder = '拖拽或选择左侧文件后，服务端提取的正文会展示在这里，核对或编辑后再存入。';
           return;
         }
-        $('preview-badge').textContent = p.filename + ' · ' + p.char_count + ' 字 / ' + p.chunk_count + ' 节';
+        const methodTag = p.extraction_method === 'ocr' ? ' · OCR'
+          : p.extraction_method === 'asr' ? ' · 语音转写'
+          : p.extraction_method === 'pdf-ocr' ? ' · 扫描件OCR' : '';
+        $('preview-badge').textContent = p.filename + methodTag + ' · ' + p.char_count + ' 字 / ' + p.chunk_count + ' 节';
         $('preview-badge').className = 'badge badge-write';
         if (p.warnings?.length) {
           notice.textContent = p.warnings.join('；');
+          notice.classList.toggle('warn', ['ocr', 'asr', 'pdf-ocr'].includes(p.extraction_method));
           notice.classList.remove('is-hidden');
         } else {
           notice.classList.add('is-hidden');
+          notice.classList.remove('warn');
         }
         if (p.chunks.length > 1) {
           tabs.classList.remove('is-hidden');
@@ -1607,16 +1618,20 @@ export const kbPage = String.raw`<!doctype html>
           tabs.classList.add('is-hidden');
         }
         const activeChunk = p.chunks[state.previewChunkIdx] || p.chunks[0];
-        $('ingest-preview').textContent = activeChunk?.text || '';
+        $('ingest-preview').readOnly = false;
+        $('ingest-preview').value = activeChunk?.text || '';
       } else {
         notice.classList.add('is-hidden');
+        notice.classList.remove('warn');
         tabs.classList.add('is-hidden');
+        $('ingest-preview').readOnly = true;
         const title = $('manual-title-input').value.trim();
         const body = $('manual-body-input').value.trim();
         if (!body) {
           $('preview-badge').textContent = '等待输入正文';
           $('preview-badge').className = 'badge badge-read';
-          $('ingest-preview').textContent = '在左侧粘贴或填写正文后，这里将同步展示最终写入格式。';
+          $('ingest-preview').value = '';
+          $('ingest-preview').placeholder = '在左侧粘贴或填写正文后，这里将同步展示最终写入格式。';
         } else {
           const estChunks = Math.max(1, Math.ceil(body.length / 18500));
           $('preview-badge').textContent = body.length + ' 字' + (estChunks > 1 ? ' · 预计分 ' + estChunks + ' 节' : '');
@@ -1625,7 +1640,7 @@ export const kbPage = String.raw`<!doctype html>
             notice.textContent = '正文超过单条 19,000 字符，提交时服务端将自动按段落切分为约 ' + estChunks + ' 条关联记录。';
             notice.classList.remove('is-hidden');
           }
-          $('ingest-preview').textContent = (title ? '# ' + title + '\n\n' : '') + body;
+          $('ingest-preview').value = (title ? '# ' + title + '\n\n' : '') + body;
         }
       }
     }
@@ -1641,9 +1656,10 @@ export const kbPage = String.raw`<!doctype html>
         showToast('当前账号没有可写入的知识范围', true);
         return;
       }
-      $('preview-badge').textContent = '正在本地解析文件…';
+      $('preview-badge').textContent = '正在解析文件…';
       $('preview-badge').className = 'badge badge-updating';
-      $('ingest-preview').textContent = '正在读取并提取 ' + file.name + ' …';
+      $('ingest-preview').readOnly = true;
+      $('ingest-preview').value = '正在提取 ' + file.name + ' …';
 
       try {
         const base64 = await new Promise((resolve, reject) => {
@@ -1878,7 +1894,20 @@ export const kbPage = String.raw`<!doctype html>
     async function bootstrap() {
       $('ingest-date-input').value = new Date().toISOString().slice(0, 10);
       try {
-        const me = await api('me');
+        const [me, caps] = await Promise.all([
+          api('me'),
+          api('capabilities').catch(() => null),
+        ]);
+        if (caps?.multimodal) {
+          state.multimodal = caps.multimodal;
+          const ocrOn = Boolean(caps.multimodal.ocr);
+          const asrOn = Boolean(caps.multimodal.asr);
+          const mmStatus = ocrOn && asrOn ? '已启用图片 OCR 与语音转写'
+            : ocrOn ? '已启用图片 OCR（语音转写未启用）'
+            : asrOn ? '已启用语音转写（图片 OCR 未启用）'
+            : '图片 OCR / 语音转写未启用';
+          $('dropzone-sub').textContent = '单文件最大 10 MB · 文档本地提取 · ' + mmStatus;
+        }
         state.user = me.user;
         state.scopes = me.scopes || [];
         $('user-pill').classList.remove('is-hidden');
@@ -1957,6 +1986,16 @@ export const kbPage = String.raw`<!doctype html>
     $('ingest-mode-text').onclick = () => { state.ingestMode = 'text'; state.draftKey = newIdempotencyKey(); renderIngestView(); };
     $('manual-title-input').oninput = () => { state.draftKey = newIdempotencyKey(); renderIngestPreview(); };
     $('manual-body-input').oninput = () => { state.draftKey = newIdempotencyKey(); renderIngestPreview(); };
+    $('ingest-preview').oninput = e => {
+      if (state.ingestMode !== 'file' || !state.parsedFile?.chunks?.length) return;
+      const chunk = state.parsedFile.chunks[state.previewChunkIdx];
+      if (!chunk) return;
+      chunk.text = e.target.value;
+      chunk.char_count = e.target.value.length;
+      state.draftKey = newIdempotencyKey();
+      const activeBtn = $('chunk-tabs').querySelectorAll('button')[state.previewChunkIdx];
+      if (activeBtn) activeBtn.textContent = '第 ' + chunk.index + '/' + chunk.total + ' 节 (' + chunk.char_count + '字)';
+    };
 
     $('dropzone').onclick = () => $('file-input').click();
     $('dropzone').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('file-input').click(); } };

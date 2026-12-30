@@ -1,8 +1,18 @@
 import {lookupWiki} from './wiki.mjs';
 import {randomUUID, createHash} from 'node:crypto';
+import {extname} from 'node:path';
 import {suggestScope, matchScope} from './scope-suggest.mjs';
 import {answerWithFallback, parseAnswer, recentHistory, scopeEvidence, interleaveEvidence} from './conversation.mjs';
 import {knowledgeDay, lookupDay} from './knowledge-facts.mjs';
+import {sanitizeFilename} from './document-import.mjs';
+import {
+  MAX_MEDIA_BYTES,
+  createMultimodalExtractor,
+  decodeBase64Media,
+  detectMediaKind,
+  mimeForExtension,
+  validateMediaMagicBytes,
+} from './multimodal.mjs';
 
 const fail = (message, status = 400) => Object.assign(new Error(message), {status});
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -43,11 +53,12 @@ function pagination(input = {}) {
 
 /** Conversations are private to their employee, application and immutable scope set. */
 export class ChatService {
-  constructor(store, model, auth) {
+  constructor(store, model, auth, {extractor} = {}) {
     this.store = store;
     this.db = store.db;
     this.model = model;
     this.auth = auth;
+    this.extractor = extractor ?? createMultimodalExtractor();
     this.running = new Set();
     this.activeByUser = modelWork.users;
     this.maxConcurrentPerUser = 2;
@@ -199,13 +210,36 @@ export class ChatService {
 
   normalize(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw fail('消息参数无效');
-    if (typeof input.text !== 'string' || !input.text.trim() || input.text.length > 20000) throw fail('消息须为1—20000字符');
+    let mediaMeta = null;
+    let mediaBinary = null;
+    if (input.media !== undefined && input.media !== null) {
+      if (typeof input.media !== 'object' || Array.isArray(input.media)) throw fail('附件参数无效');
+      const safeName = sanitizeFilename(input.media.filename);
+      const ext = extname(safeName).toLowerCase();
+      const kind = detectMediaKind(safeName);
+      if (kind !== 'image' && kind !== 'audio') {
+        throw fail(`暂不支持通过对话发送 ${ext || '无后缀'} 附件；当前支持 .png、.jpg、.jpeg、.webp、.mp3、.wav、.m4a、.ogg、.amr`);
+      }
+      const {buffer, declaredMime} = decodeBase64Media(input.media.content_base64, {
+        ext,
+        mimeType: input.media.mime_type,
+        maxBytes: MAX_MEDIA_BYTES,
+      });
+      validateMediaMagicBytes(buffer, ext);
+      const mime = mimeForExtension(ext) || declaredMime || (kind === 'image' ? 'image/png' : 'audio/mpeg');
+      mediaMeta = {filename: safeName, kind, mime, byte_length: buffer.length, sha256: hash(buffer)};
+      mediaBinary = {buffer, filename: safeName, kind, mime};
+    }
+    const rawText = input.text === undefined || input.text === null ? '' : input.text;
+    if (typeof rawText !== 'string' || rawText.length > 20000) throw fail('消息须为1—20000字符');
+    const text = rawText.trim();
+    if (!text && !mediaMeta) throw fail('消息须为1—20000字符');
     const intent = input.intent ?? 'auto';
     if (!['save', 'query', 'auto'].includes(intent)) throw fail('intent 须为 save、query 或 auto');
     if (typeof input.idempotency_key !== 'string' || !input.idempotency_key.trim() || input.idempotency_key.length > 128) {
       throw fail('每条消息需要1—128字符的 idempotency_key，重试时复用');
     }
-    if (intent === 'query' && input.text.length > 2000) throw fail('问题最多2000字符');
+    if (intent === 'query' && text.length > 2000) throw fail('问题最多2000字符');
     if (input.changes !== undefined && intent !== 'save') throw fail('确认的事项变更只能用于明确保存消息');
     let occurredAt = null;
     if (input.occurred_at !== undefined) {
@@ -215,7 +249,8 @@ export class ChatService {
       occurredAt = date.toISOString();
     }
     if (input.changes !== undefined && (!Array.isArray(input.changes) || input.changes.length > 30)) throw fail('事项列表无效');
-    return {text: input.text.trim(), intent, occurred_at: occurredAt, changes: input.changes ?? []};
+    const payload = {text, intent, occurred_at: occurredAt, changes: input.changes ?? [], ...(mediaMeta ? {media: mediaMeta} : {})};
+    return {payload, mediaBinary};
   }
 
   response(user, conversation, row, context = {}) {
@@ -235,7 +270,8 @@ export class ChatService {
   }
 
   async send(user, id, input, context = {}) {
-    const conversation = this.conversation(user, id, context), payload = this.normalize(input);
+    const conversation = this.conversation(user, id, context);
+    const {payload, mediaBinary} = this.normalize(input);
     const fingerprint = hash(JSON.stringify(payload)), key = input.idempotency_key.trim(), now = Date.now();
     const created = new Date(now).toISOString();
     this.db.prepare(`INSERT OR IGNORE INTO chat_requests
@@ -260,7 +296,10 @@ export class ChatService {
           .run(Date.now() + LEASE_MS, request.id, claim).changes;
         if (!updated) throw fail('本次处理已交由另一请求重试，请读取最新结果', 409);
       };
-      const result = await this.process(user, conversation, request.id, payload, context, heartbeat);
+      const effectivePayload = mediaBinary
+        ? await this.resolveMediaPayload(user, conversation, payload, mediaBinary, context, heartbeat)
+        : payload;
+      const result = await this.process(user, conversation, request.id, effectivePayload, context, heartbeat);
       this.guard(user, conversation, context);
       heartbeat();
       const epoch = this.epoch(), timestamp = new Date().toISOString();
@@ -271,7 +310,7 @@ export class ChatService {
           WHERE id=? AND claim_id=?`).run(JSON.stringify(result), epoch, timestamp, request.id, claim);
         this.db.prepare(`INSERT INTO chat_messages(id,conversation_id,request_id,role,text,record_id,result,epoch,created_at)
           VALUES(?,?,?,'user',?,?,NULL,?,?)`).run(randomUUID(), id, request.id,
-          result.kind === 'saved' ? null : payload.text, result.record?.id ?? null, epoch, timestamp);
+          result.kind === 'saved' ? null : effectivePayload.text, result.record?.id ?? null, epoch, timestamp);
         this.db.prepare(`INSERT INTO chat_messages(id,conversation_id,request_id,role,text,record_id,result,epoch,created_at)
           VALUES(?,?,?,'assistant',NULL,NULL,?,?,?)`).run(randomUUID(), id, request.id, JSON.stringify(result), epoch, timestamp);
         this.db.exec('COMMIT');
@@ -283,6 +322,28 @@ export class ChatService {
       if (error.status) throw error;
       throw fail('知识助手暂时无法完成处理，请稍后使用原消息标识重试。', 503);
     } finally { this.running.delete(request.id); }
+  }
+
+  async resolveMediaPayload(user, conversation, payload, mediaBinary, context, heartbeat) {
+    const requireWrite = payload.intent === 'save' && conversation.scope_ids.length === 1;
+    this.guard(user, conversation, context, requireWrite);
+    if (payload.intent === 'save' && conversation.scope_ids.length > 1) {
+      const candidates = this.writableCandidates(user, conversation, context).filter(scope => scope.level !== 'executive');
+      if (!candidates.length) throw fail('当前入口没有可写入的知识范围', 403);
+    }
+    heartbeat();
+    const extracted = mediaBinary.kind === 'image'
+      ? await this.extractor.extractImage(mediaBinary)
+      : await this.extractor.extractAudio(mediaBinary);
+    this.guard(user, conversation, context, requireWrite);
+    heartbeat();
+    const label = mediaBinary.kind === 'image' ? '图片 OCR 自动识别' : '语音转写';
+    const block = `> 来源附件：${mediaBinary.filename}（${label}）\n\n${extracted.text}`;
+    const combined = payload.text ? `${payload.text}\n\n${block}` : block;
+    if (combined.length > 20000) {
+      throw fail('转写或识别后的正文超过单条 20,000 字符上限，请改用 /kb 网页工作台上传以自动分段入库；本条未入库。', 400);
+    }
+    return {...payload, text: combined};
   }
 
   hasTable(name) {

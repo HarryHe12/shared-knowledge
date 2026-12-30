@@ -1,5 +1,12 @@
 # Changelog
 
+## v3.18.0 (2026-12-30)
+
+- 新增**一线多模态入库**（图片 OCR / 扫描版 PDF 识别 + 语音转写），全链路遵循「先解析预览、员工核对确认、再幂等入库」与未配置安全降级原则（绝不以占位符冒充已收录）：
+  - **可插拔多模态提取抽象层**（`team-app/src/multimodal.mjs`）：支持通过 `TEAM_OCR_URL` / `TEAM_OCR_MODEL` / `TEAM_OCR_KEY` 接入 OpenAI 兼容视觉 OCR 接口，以及通过 `TEAM_ASR_URL` / `TEAM_ASR_MODEL` / `TEAM_ASR_KEY` 接入 Whisper 兼容语音转写接口（支持可选 `TEAM_ASR_LANGUAGE`、`TEAM_ASR_PROMPT`、`TEAM_OCR_PROMPT`、`TEAM_OCR_MAX_PDF_PAGES` 及自定义 `ocr` / `asr` / `pdfOcr` 适配器注入）；强制校验 URL 协议、禁止内嵌账号密码、禁用重定向，上游报错绝不回显响应体或凭据。
+  - **网页工作台 `/kb` 与 `POST /api/v1/documents/parse` 扩展**（`team-app/src/document-import.mjs`、`team-app/src/kb-page.mjs`、`team-app/src/versioned-http.mjs`）：新增图片（`.png` / `.jpg` / `.jpeg` / `.webp`）与音频（`.mp3` / `.wav` / `.m4a` / `.ogg` / `.amr`）支持，以及扫描版无文字层 PDF 自动接入 OCR（依赖主机 `pdftoppm` 转图，最多 10 页；文字版 PDF 保持本地零外发提取）。强化 10 MB 上限、base64 长度预校验、声明 MIME 与二进制魔数校验；`/kb` 根据 `GET /api/v1/capabilities` 动态展示 OCR/ASR 启用状态，并将入库前预览升级为可编辑文本域，方便员工核对数字、日期和专有名词后再提交。
+  - **统一对话与企业微信采集适配**（`team-app/src/chat.mjs`、`team-app/src/http.mjs`、`kb-system/collector/src/wecom.mjs`、`kb-system/collector/src/kb.mjs`、`kb-system/collector/src/inbox.mjs`、`kb-system/collector/src/server.mjs`）：对话消息接口支持可选 `media` 图片/音频附件转写后走统一入库与问答流程（数据库仅存哈希元数据不落盘原始 base64）；企业微信采集侧新增 `WeCom.getMedia`、`collector_inbox.media` 字段（完成后清除）与 `COLLECTOR_ENABLE_OCR` / `COLLECTOR_ENABLE_ASR` / `COLLECTOR_ENABLE_MULTIMODAL` 开关，启用后可将图片与未转写语音经 `/api/v1/documents/parse` 转写并走统一对话入库，未配置或内核返回 `501` 时保持安全拒绝并终止任务。
+
 ## v3.17.0 (2026-12-29)
 
 - 升级混合检索与 Rerank 精排引擎以适配大规模文档/会议纪要语料（`team-app/src/retrieval.mjs`、`team-app/src/unified-search.mjs`、`team-app/src/current-knowledge.mjs`、`team-app/scripts/warmup-embeddings.mjs`）：

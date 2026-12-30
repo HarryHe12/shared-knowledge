@@ -295,7 +295,7 @@ const response = await kb.sendMessage(conversation.id, {
 
 | 接口 | 用途 |
 | --- | --- |
-| `GET capabilities` | 公共能力版本，不含业务资料 |
+| `GET capabilities` | 公共能力版本与多模态开关（`multimodal: {ocr, pdf_ocr, asr}`），不含凭据或业务资料 |
 | `POST channels/:app/login` | 小程序 `{code}` 登录 |
 | `POST channels/:app/bridge` | 可信服务器桥接，独立应用密钥 + 已验签 external_id |
 | `GET me` / `POST logout` | 当前员工、授权范围 / 撤销本会话 |
@@ -316,7 +316,7 @@ const response = await kb.sendMessage(conversation.id, {
 | `GET wiki-pages?scope_id=...` | 列出获准范围全部已编译/生效 Wiki 主题页及解析后的原文出处 |
 | `GET knowledge-status?scope_id=...` | 查看获准范围的历史回填或生效更新状态 |
 | `GET/POST records` | SQL 游标分页读取（支持 `order=asc\|desc`） / 幂等保存 |
-| `POST documents/parse` | 本地零外发解析上传文件（`.md`/`.txt`/`.csv`/`.docx`/`.xlsx`/文字版 `.pdf`）并返回预览与分段计划 |
+| `POST documents/parse` | 解析上传文件（本地解析 `.md`/`.txt`/`.csv`/`.docx`/`.xlsx`/文字版 `.pdf`；配置 OCR/ASR 后支持图片、扫描版 `.pdf` 与音频 `.mp3`/`.wav`/`.m4a`/`.ogg`/`.amr`）并返回预览与分段计划 |
 | `POST documents/import` | 将预览后的文件分段或长文本按幂等键写入获准范围 |
 | `POST get-records` / `POST extract` | 展开有效来源 / 待确认事项草稿 |
 | `POST correct/withdraw/restore/purge` | 作者纠错、撤回、恢复、彻底删除 |
@@ -362,7 +362,22 @@ const response = await kb.sendMessage(conversation.id, {
 
 - **原始文档**：按授权范围倒序分页浏览已入库文档，支持范围关键词检索、Markdown 渲染阅读、查看修订历史，记录作者可在线更正或撤回。
 - **Wiki 整理稿**：通过 `GET /api/v1/wiki-pages?scope_id=...` 列出当前范围已整理的 Wiki 主题页（生效知识模式下自动跟随最新覆盖；后台整理期间显示更新提示并暂退旧稿），点击每条结论后的 `[^短ID]` 脚标即可展开来源摘要或跳转完整原文。
-- **塞入新知识（文件 / 文本）**：支持拖拽或选择 `.md`、`.txt`、`.csv`、`.docx`、`.xlsx` 与文字版 `.pdf`（单文件最大 10 MB），由服务端本地零外发提取为 Markdown 并展示入库前预览；超过单条 20,000 字符上限时按章节自动拆分为多节关联记录幂等写入。扫描图片版 PDF 暂不支持 OCR，需先转为文字版或直接粘贴文本。生产环境反向代理若需支持最大 10 MB 文件上传，需将 Nginx `client_max_body_size` 调至 `15m` 及以上。
+- **塞入新知识（文件 / 图片 / 语音 / 文本）**：支持拖拽或选择 `.md`、`.txt`、`.csv`、`.docx`、`.xlsx`、文字版 `.pdf`（单文件最大 10 MB，服务端本地零外发提取为 Markdown），以及在配置 OCR/ASR 服务后上传 `.png` / `.jpg` / `.jpeg` / `.webp` 图片、无文字层扫描版 `.pdf` 与 `.mp3` / `.wav` / `.m4a` / `.ogg` / `.amr` 音频。所有文件均执行体积上限、声明 MIME 与二进制魔数校验，提取结果在入库前支持员工直接编辑核对，超过单条 20,000 字符上限时按章节自动拆分为多节关联记录幂等写入。生产环境反向代理若需支持最大 10 MB 文件上传，需将 Nginx `client_max_body_size` 调至 `15m` 及以上。
+
+### 多模态提取配置（图片 OCR / 扫描件识别 / 语音转写）
+
+服务通过 `team-app/src/multimodal.mjs` 提供可插拔的多模态提取抽象层，默认关闭；未配置时清晰返回提示（图片/音频返回 `501`，扫描版 PDF 返回 `400`），绝不以占位符冒充已收录。
+
+- **图片 OCR 与扫描版 PDF**（OpenAI 兼容视觉 Chat Completions 接口）：
+  - `TEAM_OCR_URL`（必填，如 `https://api.example.test/v1/chat/completions`）、`TEAM_OCR_MODEL`（必填）、`TEAM_OCR_KEY`（按需）
+  - 可选：`TEAM_OCR_PROMPT`、`TEAM_OCR_TIMEOUT_MS`（默认 `60000`）、`TEAM_OCR_MAX_BYTES`（上限 10 MB）、`TEAM_OCR_MAX_PDF_PAGES`（默认 `10`）
+  - 扫描版 PDF 仅在内嵌文字层为空时触发 OCR，且需要主机安装 `pdftoppm`（`poppler-utils`）将页面转为 PNG；缺少 `pdftoppm` 时返回 `501` 引导用户安装依赖或直接上传截图。
+- **语音转写 ASR**（OpenAI Whisper 兼容 `multipart/form-data` 转写接口）：
+  - `TEAM_ASR_URL`（必填，如 `https://api.example.test/v1/audio/transcriptions`）、`TEAM_ASR_MODEL`（必填）、`TEAM_ASR_KEY`（按需）
+  - 可选：`TEAM_ASR_LANGUAGE`（如 `zh`）、`TEAM_ASR_PROMPT`、`TEAM_ASR_TIMEOUT_MS`（默认 `90000`）、`TEAM_ASR_MAX_BYTES`（上限 10 MB）
+- **对话消息附件**：`POST /api/v1/conversations/:id/messages` 支持可选 `media: {filename, content_base64, mime_type?}` 字段，转写/识别完成后走统一入库与问答流程，数据库仅保存哈希元数据，不落盘原始 base64。
+- **企业微信采集联动**：采集端默认拒收图片与未转写语音；当知识内核已配置 OCR/ASR 且采集端显式设置 `COLLECTOR_ENABLE_OCR=1` / `COLLECTOR_ENABLE_ASR=1`（或 `COLLECTOR_ENABLE_MULTIMODAL=1`）时，采集工作进程会通过 `media/get` 下载附件并调用 `/api/v1/documents/parse` 转写后走统一对话入库，任务完成后清除队列中的附件元数据。
+- **安全边界**：`TEAM_OCR_URL` / `TEAM_ASR_URL` 仅接受 `http/https` 且禁止内嵌账号密码；出站请求禁用重定向；上游异常响应体与密钥绝不回显给前端或写入日志。
 
 ### Wiki 补查
 

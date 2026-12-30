@@ -5,6 +5,14 @@ import {tmpdir} from 'node:os';
 import {basename, extname, join, posix} from 'node:path';
 import {promisify} from 'node:util';
 import {inflateRawSync, inflateSync} from 'node:zlib';
+import {
+  SUPPORTED_AUDIO_EXTENSIONS,
+  SUPPORTED_IMAGE_EXTENSIONS,
+  createMultimodalExtractor,
+  decodeBase64Media,
+  mimeForExtension,
+  validateMediaMagicBytes,
+} from './multimodal.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -16,7 +24,12 @@ const MAX_ZIP_ENTRIES = 500;
 const MAX_ZIP_ENTRY_UNCOMPRESSED = 20 * 1024 * 1024;
 const MAX_ZIP_TOTAL_UNCOMPRESSED = 40 * 1024 * 1024;
 
-export const SUPPORTED_EXTENSIONS = new Set(['.md', '.markdown', '.txt', '.csv', '.docx', '.xlsx', '.pdf']);
+export {SUPPORTED_IMAGE_EXTENSIONS, SUPPORTED_AUDIO_EXTENSIONS};
+export const SUPPORTED_EXTENSIONS = new Set([
+  '.md', '.markdown', '.txt', '.csv', '.docx', '.xlsx', '.pdf',
+  ...SUPPORTED_IMAGE_EXTENSIONS,
+  ...SUPPORTED_AUDIO_EXTENSIONS,
+]);
 
 const fail = (message, status = 400) => Object.assign(new Error(message), {status});
 
@@ -593,26 +606,26 @@ export function splitDocumentChunks(text, {title = '', filename = '', maxChars =
   });
 }
 
-export async function parseUploadedDocument({filename, content_base64, title} = {}) {
+export async function parseUploadedDocument({filename, content_base64, title, mime_type} = {}, {extractor} = {}) {
   const safeName = sanitizeFilename(filename);
   const ext = extname(safeName).toLowerCase();
   if (!SUPPORTED_EXTENSIONS.has(ext)) {
-    throw fail(`暂不支持 ${ext || '无后缀'} 文件；当前支持 .md、.txt、.csv、.docx、.xlsx、.pdf`);
+    throw fail(`暂不支持 ${ext || '无后缀'} 文件；当前支持 .md、.txt、.csv、.docx、.xlsx、.pdf、.png、.jpg、.jpeg、.webp、.mp3、.wav、.m4a、.ogg、.amr`);
   }
-  if (typeof content_base64 !== 'string' || !content_base64.trim()) {
-    throw fail('请提供有效的文件内容');
-  }
-  const stripped = content_base64.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
-  if (!/^[A-Za-z0-9+/=]*$/.test(stripped)) throw fail('文件内容编码无效');
-  const buffer = Buffer.from(stripped, 'base64');
-  if (!buffer.length) throw fail('上传的文件为空');
-  if (buffer.length > MAX_UPLOAD_BYTES) {
-    throw fail(`文件超过 ${Math.floor(MAX_UPLOAD_BYTES / 1024 / 1024)} MB 限制`);
-  }
+  const {buffer, declaredMime} = decodeBase64Media(content_base64, {
+    ext,
+    mimeType: mime_type,
+    maxBytes: MAX_UPLOAD_BYTES,
+  });
 
   const warnings = [];
   let extracted = '';
   let format = ext.slice(1);
+  let mediaKind = 'document';
+  let extractionMethod = 'local';
+  let pageCount;
+  const activeExtractor = extractor ?? createMultimodalExtractor();
+
   if (ext === '.md' || ext === '.markdown' || ext === '.txt') {
     format = ext === '.txt' ? 'txt' : 'md';
     extracted = normalizeNewlines(buffer.toString('utf8'));
@@ -625,8 +638,29 @@ export async function parseUploadedDocument({filename, content_base64, title} = 
   } else if (ext === '.pdf') {
     extracted = await parsePdfToMarkdown(buffer);
     if (!extracted) {
-      throw fail('未能从该 PDF 提取到文字内容（可能是扫描图片版 PDF，暂不支持 OCR，请先转为文字版或粘贴文本）');
+      const pdfRes = await activeExtractor.extractScannedPdf({buffer, filename: safeName});
+      extracted = pdfRes.text;
+      mediaKind = 'scanned-pdf';
+      extractionMethod = pdfRes.extraction_method || 'pdf-ocr';
+      pageCount = pdfRes.page_count;
+      if (pdfRes.warnings?.length) warnings.push(...pdfRes.warnings);
     }
+  } else if (SUPPORTED_IMAGE_EXTENSIONS.has(ext)) {
+    validateMediaMagicBytes(buffer, ext);
+    const mime = mimeForExtension(ext) || declaredMime || 'image/png';
+    const ocrRes = await activeExtractor.extractImage({buffer, filename: safeName, mime});
+    extracted = ocrRes.text;
+    mediaKind = 'image';
+    extractionMethod = ocrRes.extraction_method || 'ocr';
+    if (ocrRes.warnings?.length) warnings.push(...ocrRes.warnings);
+  } else if (SUPPORTED_AUDIO_EXTENSIONS.has(ext)) {
+    validateMediaMagicBytes(buffer, ext);
+    const mime = mimeForExtension(ext) || declaredMime || 'audio/mpeg';
+    const asrRes = await activeExtractor.extractAudio({buffer, filename: safeName, mime});
+    extracted = asrRes.text;
+    mediaKind = 'audio';
+    extractionMethod = asrRes.extraction_method || 'asr';
+    if (asrRes.warnings?.length) warnings.push(...asrRes.warnings);
   }
 
   if (!extracted) {
@@ -634,13 +668,23 @@ export async function parseUploadedDocument({filename, content_base64, title} = 
   }
 
   const displayTitle = String(title || '').trim() || basename(safeName, ext);
-  const chunks = splitDocumentChunks(extracted, {title: displayTitle, filename: safeName});
+  const bodyToChunk = extractionMethod === 'ocr'
+    ? `> 提取方式：图片 OCR 自动识别\n\n${extracted}`
+    : extractionMethod === 'asr'
+      ? `> 提取方式：语音转写（ASR）\n\n${extracted}`
+      : extractionMethod === 'pdf-ocr'
+        ? `> 提取方式：扫描版 PDF OCR 识别\n\n${extracted}`
+        : extracted;
+  const chunks = splitDocumentChunks(bodyToChunk, {title: displayTitle, filename: safeName});
   if (chunks.length > 1) {
     warnings.push(`文档超过单条 20,000 字符上限，已按章节自动拆分为 ${chunks.length} 条关联记录`);
   }
   return {
     filename: safeName,
     format,
+    media_kind: mediaKind,
+    extraction_method: extractionMethod,
+    ...(pageCount !== undefined ? {page_count: pageCount} : {}),
     title: displayTitle,
     char_count: extracted.length,
     chunk_count: chunks.length,

@@ -42,6 +42,16 @@ export class KnowledgeBase {
   }
 
   me() { return this.request('v1/me'); }
+  capabilities() { return this.request('v1/capabilities'); }
+  parseDocument({scopeId, filename, contentBase64, mimeType, title}) {
+    return this.request('v1/documents/parse', {
+      scope_id: scopeId,
+      filename,
+      content_base64: contentBase64,
+      ...(mimeType ? {mime_type: mimeType} : {}),
+      ...(title ? {title} : {}),
+    });
+  }
   conversation(scopeIds) { return this.request('v1/conversations', {scope_ids: scopeIds, title: '企业微信工作对话'}); }
   message(id, input) { return this.request('v1/conversations/' + encodeURIComponent(id) + '/messages', input); }
   logout() { return this.request('v1/logout', {}); }
