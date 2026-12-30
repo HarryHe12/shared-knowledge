@@ -1,4 +1,4 @@
-import {terms} from './store.mjs';
+import {buildFtsQuery} from './store.mjs';
 import {retrievalConfig, rankAuthorizedRecords} from './retrieval.mjs';
 import {anchoredLookup} from './query-policy.mjs';
 import {normalizeTopicTags} from './tags.mjs';
@@ -32,12 +32,11 @@ async function retrieveOverAuthorized(store, authorizedRows, query, {epochCheck,
 
   let lexical = [];
   if (config.mode !== 'vector' && ids.length) {
-    const tokens = terms(query);
-    if (tokens.length) {
+    const ftsQuery = buildFtsQuery(query);
+    if (ftsQuery) {
       // Chunk IN clause safely if large corpus
       const hits = [];
       const chunkSize = 500;
-      const ftsQuery = tokens.map(t => '"' + t + '"').join(' OR ');
       for (let i = 0; i < ids.length; i += chunkSize) {
         const chunk = ids.slice(i, i + chunkSize);
         const ph = chunk.map(() => '?').join(',');

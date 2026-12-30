@@ -342,7 +342,7 @@ const response = await kb.sendMessage(conversation.id, {
 
 可选检索配置见 `.env.retrieval.example` 和 [模型对比说明](eval/README.md)：`TEAM_RETRIEVAL_MODE=bm25|vector|hybrid|hybrid-rerank`，`TEAM_EMBEDDING_URL/MODEL/KEY`，`TEAM_RERANK_URL/MODEL/KEY`。
 
-默认全文模式不产生向量费用。向量缓存按范围、端点、模型、文本哈希隔离；当前仍是范围内精确扫描，缺失向量在查询时建立，不是大型 ANN 索引。外部服务会收到本次获准范围的文本，应选择公司允许的数据处理服务。
+默认全文模式不产生向量费用，并对中文长词/口语问句启用重叠二元切分、停用词与语气词降噪及中英混排标识子词展开（旧库启动时自动一次性重建 `record_search` 索引，保持先按 `access_tags`/范围鉴权再检索）。启用向量检索（`vector` / `hybrid` / `hybrid-rerank` 且配置 `TEAM_EMBEDDING_URL` 与 `TEAM_EMBEDDING_MODEL`）时，新增记录、更正记录与文档分段导入会在主事务提交后经后台异步队列自动去重、批量合并、限流并按退避策略预计算写入 `Float32` BLOB 缓存表 `embeddings`（日志不输出凭据或原文，进程退出时优雅停止）；`bm25` 模式或未配置向量服务时零开销静默跳过。向量缓存按范围、端点、模型、文本哈希隔离；当前仍是范围内精确扫描，不是大型 ANN 索引，历史未缓存记录可配合 `team-app/scripts/warmup-embeddings.mjs` 离线预热。外部服务会收到本次获准范围的文本，应选择公司允许的数据处理服务。
 
 新聊天最多 80 条证据、总正文 80000 字符、单条 8000 字符；提取最多关联 100 个事项。单次模型等待 60 秒，进程最多 16 个、每员工最多 2 个上游请求。超时结果丢弃，未终止的上游仍占位直到结束。没有跨进程配额或月度费用硬上限。
 

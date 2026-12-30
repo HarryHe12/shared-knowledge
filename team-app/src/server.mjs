@@ -46,7 +46,7 @@ try {
   if(process.env.TEAM_HOST&&process.env.TEAM_HOST!=='127.0.0.1'&&!process.env.TEAM_PUBLIC_URL?.startsWith('https://'))throw new Error('远程部署必须设置 HTTPS 的 TEAM_PUBLIC_URL 并配置反向代理');
   server.listen(Number(process.env.TEAM_PORT??5181),process.env.TEAM_HOST??'127.0.0.1',()=>console.log('知识服务 http://127.0.0.1:'+(process.env.TEAM_PORT??5181)));
   const shutdown=()=>{
-    const workers=server.stopKnowledgeWorkers?.();
+    const workers=Promise.allSettled([server.stopKnowledgeWorkers?.(),server.stopEmbeddingWorker?.()]);
     server.close(async()=>{await workers;store.close();process.exit(0);});
   };
   process.on('SIGTERM',shutdown);process.on('SIGINT',shutdown);
