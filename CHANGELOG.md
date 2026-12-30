@@ -1,5 +1,11 @@
 # Changelog
 
+## v3.18.0 (2026-12-30)
+
+- 补强检索链路：写入后台异步预计算向量与中文 FTS5 召回增强（`team-app/src/embedding-queue.mjs`、`team-app/src/retrieval.mjs`、`team-app/src/store.mjs`、`team-app/src/unified-search.mjs`、`team-app/src/record-lifecycle.mjs`、`team-app/src/http.mjs`、`team-app/src/server.mjs`）：
+  - **后台异步 Embedding 预计算队列**：在启用向量检索（`vector` / `hybrid` / `hybrid-rerank` 且配置 `TEAM_EMBEDDING_URL` 与 `TEAM_EMBEDDING_MODEL`）时，新增记录、更正记录与文档分段导入会在主事务提交后非阻塞入队，自动按内容哈希去重、防抖合并批量（默认上限 32，沿用 `TEAM_EMBEDDING_BATCH_SIZE`）、单并发限流与指数退避重试，写入 `Float32` BLOB 缓存表 `embeddings` 并与检索共用内存缓存；在途结果受失效代次与有效记录校验保护，撤回/删除/更正后不会回填过期向量，错误日志严格脱敏且进程退出时优雅停止并中止在途请求。处于 `bm25` 模式或未配置向量服务时零开销静默跳过。
+  - **中文 FTS5 分词与召回增强**：缓存模块级 `Intl.Segmenter`，为连续中文短语/长词补充重叠二元切分并按词段过滤常见停用词与口语语气词，同时保留 `对接`、`对账`、`到店` 等介词前缀业务词并展开 `_`/`.`/`-` 混排标识子词；新增统一且安全的 `buildFtsQuery`（双引号转义、去空字节、令牌上限 64）供 `store.search` 与 `searchUnified` 共用，保持先鉴权再检索不变；旧库启动时自动一次性将 `record_search` 升级重建至 `record_search_version=2`。
+
 ## v3.17.0 (2026-12-29)
 
 - 升级混合检索与 Rerank 精排引擎以适配大规模文档/会议纪要语料（`team-app/src/retrieval.mjs`、`team-app/src/unified-search.mjs`、`team-app/src/current-knowledge.mjs`、`team-app/scripts/warmup-embeddings.mjs`）：
