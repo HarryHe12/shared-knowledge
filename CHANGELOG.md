@@ -1,5 +1,13 @@
 # Changelog
 
+## v3.18.0 (2026-12-30)
+
+- 升级长文档解析与上下文感知切片（Contextual Chunking），显著减少长文档中段“搜不到 / 断章取义”（`team-app/src/document-import.mjs`、`team-app/src/versioned-http.mjs`、`team-app/src/kb-page.mjs`）：
+  - **层级标题路径跟踪**：支持 Markdown（自动忽略代码围栏内的 `#` 注释）、DOCX（兼容带空格标题与副标题样式）、XLSX 工作表、以及 TXT / 文字版 PDF（识别 `第X章`、`第X节`、`一、`、`1.1` 多级结构，并追踪多页 PDF 页码区间），在切分时完整继承 `文档标题 > 一级章节 > 二级章节` 层级路径并避免在分段末尾遗留孤立标题。
+  - **克制的上下文头部与边界承接**：每个分段自动注入标准引用头（`来源文件`、`章节`、`可选主题`、`页码`、`确定性导入批次`与节序位），使 BM25、Embedding 与 Rerank 均可识别文档主题与章节上下文；大表格（CSV / XLSX / Markdown）跨分片自动重复表头，大代码块自动闭合重开，同章节续片注入短窗口 `> 承接上文：` 句首锚点，不同章节间不串文；全流程保持 UTF-16 代理对安全与单条 20,000 字符硬上限。
+  - **确定性幂等导入与向后兼容**：以内容与元数据 SHA-256 生成稳定批次标识，修复原始长文本带同一 `idempotency_key` 重试时误报 409 的问题；`POST /api/v1/documents/parse` 与 `POST /api/v1/documents/import` 新增可选 `topic`、`max_chars` 参数并透出 `heading_path`、`section_path`、`covered_paths`、`page_range`、`has_overlap` 字段；不修改任何历史已入库记录，对旧记录完全向后兼容。
+  - **`/kb` 导入预览升级**：新增可选「业务主题」输入与「章节上下文」面包屑预览条（展示层级路径、主题、页码及承接字数），分段按钮附带小节短标题与悬浮完整路径；文档列表摘要跳过重复标题行，首眼直达来源与章节上下文。
+
 ## v3.17.0 (2026-12-29)
 
 - 升级混合检索与 Rerank 精排引擎以适配大规模文档/会议纪要语料（`team-app/src/retrieval.mjs`、`team-app/src/unified-search.mjs`、`team-app/src/current-knowledge.mjs`、`team-app/scripts/warmup-embeddings.mjs`）：
