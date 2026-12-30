@@ -66,12 +66,14 @@ export function retrievalConfig(options = {}) {
   return config;
 }
 
-async function request(url, key, body, timeoutMs = 30000) {
+async function request(url, key, body, timeoutMs = 30000, signal = undefined) {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const combinedSignal = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
   const response = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: combinedSignal,
   });
   // Never echo response bodies: gateways may include credentials or submitted text.
   if (!response.ok) throw new Error(`检索服务调用失败（HTTP ${response.status}）`);
@@ -156,8 +158,63 @@ export function fuse(lists) {
   return [...rows.values()].sort((a, b) => scores.get(b.id) - scores.get(a.id));
 }
 
-function ensureEmbeddingsTable(db) {
+export function resolveEmbeddingPrecomputeConfig(options = {}) {
+  if (options === false) return null;
+  const opts = options && typeof options === 'object' ? options : {};
+  const mode = opts.mode ?? process.env.TEAM_RETRIEVAL_MODE ??
+    (process.env.TEAM_RERANK_URL ? 'hybrid-rerank' : process.env.TEAM_EMBEDDING_URL ? 'hybrid' : 'bm25');
+  if (mode === 'bm25' || !MODES.includes(mode)) return null;
+  const embeddingUrl = opts.embeddingUrl ?? process.env.TEAM_EMBEDDING_URL;
+  const embeddingModel = opts.embeddingModel ?? process.env.TEAM_EMBEDDING_MODEL;
+  if (!embeddingUrl || !embeddingModel) return null;
+  const embeddingKey = opts.embeddingKey ?? process.env.TEAM_EMBEDDING_KEY ?? process.env.SILICONFLOW_API_KEY;
+  const rawBatch = parseOptionalNumber(
+    opts.embeddingBatchSize ?? process.env.TEAM_EMBEDDING_BATCH_SIZE,
+    32,
+  );
+  const embeddingBatchSize = Number.isInteger(rawBatch) && rawBatch >= 1 && rawBatch <= 128 ? rawBatch : 32;
+  const rawTimeout = parseOptionalNumber(
+    opts.embeddingTimeoutMs ?? process.env.TEAM_EMBEDDING_TIMEOUT_MS,
+    30000,
+  );
+  const embeddingTimeoutMs = Number.isFinite(rawTimeout) && rawTimeout >= 100 ? rawTimeout : 30000;
+  return {
+    mode,
+    embeddingUrl,
+    embeddingModel,
+    embeddingKey,
+    embeddingBatchSize,
+    embeddingTimeoutMs,
+  };
+}
+
+export function ensureEmbeddingsTable(db) {
   db.exec('CREATE TABLE IF NOT EXISTS embeddings(cache_key TEXT PRIMARY KEY,vector BLOB NOT NULL)');
+}
+
+export function cacheEmbeddingBlob(store, key, blob) {
+  const f32 = decodeVector(blob);
+  setMemCache(getMemCache(store), key, f32);
+  return f32;
+}
+
+export async function fetchEmbeddingBatch(batch, config, { signal } = {}) {
+  const input = batch.length === 1 ? batch[0].text : batch.map(item => item.text);
+  const result = await request(
+    config.embeddingUrl,
+    config.embeddingKey,
+    { model: config.embeddingModel, input, encoding_format: 'float' },
+    config.embeddingTimeoutMs,
+    signal,
+  );
+  const data = Array.isArray(result?.data) ? result.data : [];
+  if (data.length !== batch.length) {
+    throw new Error('无效向量返回数量');
+  }
+  const ordered = batch.length === 1
+    ? [data[0]?.embedding]
+    : [...data].sort((a, b) => (a.index ?? 0) - (b.index ?? 0)).map(d => d?.embedding);
+  return ordered.map(vec => encodeVector(vec));
 }
 
 /**
@@ -220,35 +277,16 @@ export async function embedTexts(store, texts, config, { unchanged } = {}) {
   const batchSize = config.embeddingBatchSize;
   const insertStmt = store.db.prepare('INSERT OR REPLACE INTO embeddings VALUES(?,?)');
 
-  const fetchBatch = async batch => {
-    const input = batch.length === 1 ? batch[0].text : batch.map(item => item.text);
-    const result = await request(
-      config.embeddingUrl,
-      config.embeddingKey,
-      { model: config.embeddingModel, input, encoding_format: 'float' },
-      config.embeddingTimeoutMs,
-    );
-    const data = Array.isArray(result?.data) ? result.data : [];
-    if (data.length !== batch.length) {
-      throw new Error('无效向量返回数量');
-    }
-    const ordered = batch.length === 1
-      ? [data[0]?.embedding]
-      : [...data].sort((a, b) => (a.index ?? 0) - (b.index ?? 0)).map(d => d?.embedding);
-    return ordered.map(vec => encodeVector(vec));
-  };
-
   for (let i = 0; i < missingFromDb.length; i += batchSize) {
     const batch = missingFromDb.slice(i, i + batchSize);
-    const encodedBlobs = await fetchBatch(batch);
+    const encodedBlobs = await fetchEmbeddingBatch(batch, config);
     unchanged?.();
     for (let j = 0; j < batch.length; j++) {
       const item = batch[j];
       const blob = encodedBlobs[j];
       insertStmt.run(item.key, blob);
-      const f32 = decodeVector(blob);
+      const f32 = cacheEmbeddingBlob(store, item.key, blob);
       vectorsByKey.set(item.key, f32);
-      setMemCache(mem, item.key, f32);
     }
   }
 

@@ -17,6 +17,7 @@ import {startKnowledgeWorkers} from './knowledge-wiki.mjs';
 import {geminiOAuth} from './gemini-oauth.mjs';
 import {mcpHttp} from './mcp.mjs';
 import {TagService} from './tags.mjs';
+import {createEmbeddingPrecomputer} from './embedding-queue.mjs';
 
 function createChannelServices(store, model, auth, groupFetch) {
  const channels = new Channels(store, auth);
@@ -27,7 +28,7 @@ function createChannelServices(store, model, auth, groupFetch) {
  return {channels, tags, chat, groupSearch};
 }
 
-export function createKnowledgeServer(store, model, project, {authRequired = true, legacyAsk = false, allowLegacyTokens = false, currentKnowledge = false, geminiUrl = process.env.TEAM_GEMINI_OAUTH === '1' ? process.env.TEAM_PUBLIC_URL : null, groupFetch} = {}) {
+export function createKnowledgeServer(store, model, project, {authRequired = true, legacyAsk = false, allowLegacyTokens = false, currentKnowledge = false, geminiUrl = process.env.TEAM_GEMINI_OAUTH === '1' ? process.env.TEAM_PUBLIC_URL : null, embeddingPrecompute, groupFetch} = {}) {
  const auth=new Auth(store,project),defaultProject=project;
  const {channels, tags, chat, groupSearch} = createChannelServices(store, model, auth, groupFetch);
  const onboarding=new Onboarding(store,auth);
@@ -37,6 +38,8 @@ export function createKnowledgeServer(store, model, project, {authRequired = tru
  const knowledge=currentKnowledge?new CurrentKnowledge(store,{serving:currentKnowledge===true}):null;
  setKnowledgeReadMode(store.db,currentKnowledge===true);
  store.knowledge=currentKnowledge===true?knowledge:null;
+ const embeddingPrecomputer=createEmbeddingPrecomputer(store,embeddingPrecompute);
+ if(embeddingPrecomputer)store.setEmbeddingPrecomputer(embeddingPrecomputer);
  const server=createServer(async(req,res)=>{
   const send=(status,value)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(value));};
   res.setHeader('Cache-Control','no-store');
@@ -127,6 +130,10 @@ export function createKnowledgeServer(store, model, project, {authRequired = tru
    send(200,result);
   }catch(error){send(error.status??500,{error:error.status?error.message:'处理失败，请检查模型或服务配置'});}
  });
+ if(embeddingPrecomputer){
+  server.stopEmbeddingWorker=()=>embeddingPrecomputer.stop();
+  server.once('close',()=>{void embeddingPrecomputer.stop();});
+ }
  if(knowledge){
   const directory=currentKnowledge===true?process.env.TEAM_WIKI_DIR:undefined;
   server.once('listening',()=>{server.stopKnowledgeWorkers=startKnowledgeWorkers(knowledge,chat.callModel.bind(chat),directory);});
