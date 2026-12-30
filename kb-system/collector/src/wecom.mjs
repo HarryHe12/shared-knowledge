@@ -69,6 +69,74 @@ export class WeCom {
     return data;
   }
 
+  async getMedia(mediaId, {maxBytes = 10 * 1024 * 1024} = {}) {
+    if (!this.configured) throw Object.assign(new Error('WeCom 未配置（需要 corpId/secret/agentId）'), {status: 503});
+    if (typeof mediaId !== 'string' || !mediaId.trim() || mediaId.length > 256 || /\s/.test(mediaId)) {
+      throw Object.assign(new Error('媒体编号无效'), {status: 400});
+    }
+    const fetchOnce = async forceRefresh => {
+      if (forceRefresh) {
+        this._token = null;
+        this._tokenExpireAt = 0;
+      }
+      const token = await this.getToken();
+      const url = API_BASE + '/media/get?access_token=' + encodeURIComponent(token)
+        + '&media_id=' + encodeURIComponent(mediaId);
+      const r = await fetch(url, {redirect: 'error', signal: AbortSignal.timeout(30000)});
+      const contentType = String(r.headers?.get?.('content-type') || '').toLowerCase();
+      if (contentType.includes('application/json')) {
+        const data = await r.json();
+        return {error: data};
+      }
+      if (!r.ok) {
+        throw Object.assign(new Error(`企微附件下载失败（HTTP ${r.status}）`), {status: 502});
+      }
+      const declaredLen = Number(r.headers?.get?.('content-length') || 0);
+      if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+        throw Object.assign(new Error(`附件超过 ${Math.floor(maxBytes / 1024 / 1024)} MB 上限，本条尚未入库`), {status: 413});
+      }
+      const chunks = [];
+      let total = 0;
+      if (r.body?.getReader) {
+        const reader = r.body.getReader();
+        while (true) {
+          const {done, value} = await reader.read();
+          if (done) break;
+          total += value.byteLength;
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => {});
+            throw Object.assign(new Error(`附件超过 ${Math.floor(maxBytes / 1024 / 1024)} MB 上限，本条尚未入库`), {status: 413});
+          }
+          chunks.push(Buffer.from(value));
+        }
+      } else {
+        const buf = Buffer.from(await r.arrayBuffer());
+        if (buf.length > maxBytes) {
+          throw Object.assign(new Error(`附件超过 ${Math.floor(maxBytes / 1024 / 1024)} MB 上限，本条尚未入库`), {status: 413});
+        }
+        chunks.push(buf);
+      }
+      const buffer = Buffer.concat(chunks);
+      if (!buffer.length) throw Object.assign(new Error('下载到的企微附件为空'), {status: 400});
+      const disp = String(r.headers?.get?.('content-disposition') || '');
+      const fnMatch = /filename\*?=(?:UTF-8''|")?([^";\r\n]+)"?/i.exec(disp);
+      let filename = '';
+      if (fnMatch) {
+        try { filename = decodeURIComponent(fnMatch[1].trim()); } catch { filename = fnMatch[1].trim(); }
+      }
+      return {buffer, mimeType: contentType.split(';')[0].trim(), filename};
+    };
+
+    let result = await fetchOnce(false);
+    if (result.error && (result.error.errcode === 40014 || result.error.errcode === 42001)) {
+      result = await fetchOnce(true);
+    }
+    if (result.error) {
+      throw Object.assign(new Error(`media/get 失败：${result.error.errcode} ${result.error.errmsg ?? ''}`), {status: 502});
+    }
+    return result;
+  }
+
   async _post(url, body) {
     const r = await fetch(url, {
       method: 'POST',

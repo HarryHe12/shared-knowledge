@@ -14,11 +14,11 @@ const integer = (value, fallback, max) => {
 
 // Every client uses the same business API. Channel restrictions apply to raw
 // evidence and history as well as to generated answers, including after awaits.
-export async function versionedHttp({req, url, input, send, store, model, auth, channels, tags, chat, onboarding, bearer, cookie, sessionUser, knowledge, groupSearch}) {
+export async function versionedHttp({req, url, input, send, store, model, auth, channels, tags, chat, onboarding, bearer, cookie, sessionUser, knowledge, groupSearch, multimodal}) {
   if (!url.pathname.startsWith('/api/v1/')) return false;
   const path = url.pathname.slice('/api/v1/'.length);
   const method = req.method;
-  if (await publicRoute({method, path, req, input, send, channels, bearer, groupSearch})) return true;
+  if (await publicRoute({method, path, req, input, send, channels, bearer, groupSearch, multimodal})) return true;
   const channel = sessionUser ? null : channels.authenticate(bearer);
   const user = sessionUser ?? channel?.user;
   if (!user) throw fail('请先登录员工账号', 401);
@@ -155,7 +155,7 @@ export async function versionedHttp({req, url, input, send, store, model, auth, 
   } else if (path === 'documents/parse' && method === 'POST') {
     const id = scope();
     authorize(id, true);
-    result = await parseUploadedDocument(input);
+    result = await parseUploadedDocument(input, {extractor: multimodal});
     authorize(id, true);
   } else if (path === 'documents/import' && method === 'POST') {
     const id = scope();
@@ -215,13 +215,20 @@ export async function versionedHttp({req, url, input, send, store, model, auth, 
   return true;
 }
 
-async function publicRoute({method, path, req, input, send, channels, bearer, groupSearch}) {
+async function publicRoute({method, path, req, input, send, channels, bearer, groupSearch, multimodal}) {
   if (path === 'wecom-group/search' && method === 'POST') {
     send(200, await groupSearch.handle(req, input));
     return true;
   }
   if (path === 'capabilities' && method === 'GET') {
-    send(200, {api_version: 1, audience: 'staff', features: ['organizations', 'onboarding', 'channels', 'conversations', 'records', 'state', 'citations', 'tags', 'unified-search'], transport: 'https-json'});
+    const mm = multimodal ? multimodal.capabilities() : {ocr: false, pdf_ocr: false, asr: false};
+    send(200, {
+      api_version: 1,
+      audience: 'staff',
+      features: ['organizations', 'onboarding', 'channels', 'conversations', 'records', 'state', 'citations', 'tags', 'unified-search', 'multimodal-ingest'],
+      multimodal: mm,
+      transport: 'https-json',
+    });
     return true;
   }
   const login = /^channels\/([^/]+)\/(login|bridge|federate)$/.exec(path);

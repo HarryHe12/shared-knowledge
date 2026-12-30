@@ -1,4 +1,5 @@
 import http from 'node:http';
+import {createHash} from 'node:crypto';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {resolve} from 'node:path';
 import {WxCrypto, xmlField, textReplyXml, encryptReplyXml} from './wxcrypto.mjs';
@@ -8,7 +9,56 @@ import {DurableInbox} from './inbox.mjs';
 import {handleAgentApi} from './agent-api.mjs';
 
 const fail = (message, status = 400) => Object.assign(new Error(message), {status});
-const HELP = '我是团队的知识助手小知 🙌 有啥直接跟我说就行：工作上的进展、决定、想法发给我，我帮你记着；想问什么也直接问，我翻翻大家记过的内容告诉你。暂时只认文字（语音可以先转成文字再发）。';
+const HELP = '我是团队的知识助手小知 🙌 有啥直接跟我说就行：工作上的进展、决定、想法发给我，我帮你记着；想问什么也直接问，我翻翻大家记过的内容告诉你。图片 OCR 与语音转写需管理员启用后使用。';
+
+const EXT_BY_MIME = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/webp': '.webp',
+  'audio/amr': '.amr',
+  'audio/amr-wb': '.amr',
+  'audio/x-amr': '.amr',
+  'audio/mpeg': '.mp3',
+  'audio/mp3': '.mp3',
+  'audio/wav': '.wav',
+  'audio/x-wav': '.wav',
+  'audio/wave': '.wav',
+  'audio/mp4': '.m4a',
+  'audio/x-m4a': '.m4a',
+  'audio/ogg': '.ogg',
+  'application/ogg': '.ogg',
+};
+
+function sniffMediaExtension(buffer, kind, contentType, declaredFormat) {
+  const ascii = (start, end) => buffer.subarray(start, end).toString('ascii');
+  if (buffer.length >= 8 && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) return '.png';
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return '.jpg';
+  if (buffer.length >= 12 && ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return '.webp';
+  if (buffer.length >= 12 && ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WAVE') return '.wav';
+  if (buffer.length >= 4 && ascii(0, 4) === 'OggS') return '.ogg';
+  if (buffer.length >= 6 && (ascii(0, 6) === '#!AMR\n' || (buffer.length >= 9 && ascii(0, 9) === '#!AMR-WB\n'))) return '.amr';
+  if ((buffer.length >= 3 && ascii(0, 3) === 'ID3') || (buffer.length >= 4 && buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0)) return '.mp3';
+  if (buffer.length >= 12 && ascii(4, 8) === 'ftyp') return '.m4a';
+  const cleanMime = String(contentType || '').split(';')[0].trim().toLowerCase();
+  if (EXT_BY_MIME[cleanMime]) return EXT_BY_MIME[cleanMime];
+  const fmt = String(declaredFormat || '').trim().toLowerCase();
+  if (['png', 'jpg', 'jpeg', 'webp', 'amr', 'mp3', 'wav', 'm4a', 'ogg'].includes(fmt)) return '.' + (fmt === 'jpeg' ? 'jpg' : fmt);
+  return kind === 'image' ? '.jpg' : '.amr';
+}
+
+function buildWeComMediaFilename(kind, mediaId, contentType, declaredFormat, buffer) {
+  const ext = sniffMediaExtension(buffer, kind, contentType, declaredFormat);
+  const tag = createHash('sha256').update(String(mediaId)).digest('hex').slice(0, 8);
+  return `wecom-${kind}-${tag}${ext}`;
+}
+
+function extractBodyFromParsedChunk(text) {
+  const clean = String(text || '').trim();
+  const marker = /^> 提取方式：[^\n]+\n\n/m.exec(clean);
+  if (marker) return clean.slice(marker.index + marker[0].length).trim();
+  return clean;
+}
 
 /** WeCom text messages allow 2048 UTF-8 bytes. Split by code point, with room for framing. */
 export function splitReply(value, maxBytes = 1800) {
@@ -40,6 +90,7 @@ function failureText(error) {
   if (error.bindingChanged) return '这条消息进来的时候，你的身份还没绑定好，所以没存进去。确认绑定没问题后，把原文再发我一次就行。';
   if (error.status === 401 || error.status === 403) return '这条没处理成：你的账号还没绑定，或者没有对应范围的权限。找管理员（李任重）开通一下，再发一次就好。';
   if (error.status === 404) return '之前的对话或范围不存在了，麻烦把内容重新发我一次。';
+  if (error.status === 413 || error.status === 415 || error.status === 501) return '这条没处理成：' + error.message;
   if (error.status === 400 || error.status === 409) return '这条没处理成：' + error.message + '。核对一下再发我；如果之前收到过保存编号，先查一下别重复存。';
   return '知识库这边暂时没处理完，我先不重试了。麻烦稍后发一句“查一下刚才那条”确认有没有存上，再决定要不要重发。';
 }
@@ -53,6 +104,63 @@ export class CollectorWorker {
 
   async prepare(job, client, scopes) {
     if (job.input) return JSON.parse(job.input);
+    if (job.media) {
+      const media = JSON.parse(job.media);
+      const selected = this.inbox.preference(job);
+      if (selected && !scopes.some(s => s.id === selected)) {
+        this.inbox.select(job, null);
+        return {reply: '你之前选定的范围现在用不了（可能已停用），本条附件先没处理。\n' + listScopes(scopes)};
+      }
+      const chosenAll = selected ? scopes.filter(s => s.id === selected) : scopes;
+      const writers = chosenAll.filter(s => s.role === 'writer');
+      if (media.kind === 'image' && !writers.length) {
+        return {reply: '你现在没有可录入的范围（都是只读），本条图片尚未入库，请联系管理员开通录入权限。\n' + listScopes(chosenAll)};
+      }
+      const parseScope = writers[0]?.id ?? chosenAll[0]?.id;
+      if (!writers.length) {
+        return {reply: '你现在没有可录入的范围（都是只读），本条语音尚未转写入库，请联系管理员开通录入权限。\n' + listScopes(chosenAll)};
+      }
+      const downloaded = await this.wecom.getMedia(media.media_id);
+      this.inbox.heartbeat(job);
+      const filename = buildWeComMediaFilename(media.kind, media.media_id, downloaded.mimeType, media.format, downloaded.buffer);
+      const parsed = await client.parseDocument({
+        scopeId: parseScope,
+        filename,
+        contentBase64: downloaded.buffer.toString('base64'),
+        mimeType: downloaded.mimeType,
+      });
+      this.inbox.heartbeat(job);
+      if (!parsed?.chunks?.length || parsed.chunk_count > 1) {
+        return {reply: '识别后的内容超过单条消息 20,000 字上限，请通过 /kb 网页工作台上传以自动分段入库；本条尚未入库。'};
+      }
+      const chunkText = String(parsed.chunks[0]?.text || '').trim();
+      const messageText = media.kind === 'voice' ? extractBodyFromParsedChunk(chunkText) : chunkText;
+      if (!messageText) {
+        return {reply: media.kind === 'voice' ? '语音未识别出有效文字，本条尚未入库。' : '图片未识别出有效文字，本条尚未入库。'};
+      }
+      const targetScopes = media.kind === 'image' ? writers : chosenAll;
+      if (targetScopes.length > 40) return {reply: '范围有点多（超过40个），先发「/范围 完整名称」锁定一个，再重发～'};
+      if (new Set(targetScopes.map(s => s.tenant_id)).size > 1) throw fail('一次只能处理一家公司的信息，请先选择范围');
+      const scopeIds = targetScopes.map(s => s.id).sort();
+      let conversation = this.inbox.conversation(job, scopeIds);
+      if (!conversation) {
+        conversation = (await client.conversation(scopeIds)).id;
+        if (!conversation) throw fail('知识库未返回对话编号', 502);
+        this.inbox.rememberConversation(job, scopeIds, conversation);
+      }
+      const input = {
+        scope_ids: scopeIds,
+        conversation_id: conversation,
+        message: {
+          intent: media.kind === 'image' ? 'save' : 'auto',
+          text: messageText,
+          occurred_at: job.occurred_at,
+          idempotency_key: job.id,
+        },
+      };
+      this.inbox.setInput(job, input);
+      return input;
+    }
     const command = /^(?:\/范围|范围)(?:\s+(.*))?$/.exec(job.text.trim());
     if (/^(?:帮助|help|使用说明)$/i.test(job.text.trim())) return {reply: HELP};
     if (command) {
@@ -165,7 +273,7 @@ export class CollectorWorker {
     } catch (error) {
       if (!job) throw error;
       if (error.leaseLost) return true;
-      const terminal = [400, 401, 403, 404, 409].includes(error.status) || job.attempts >= this.inbox.maxAttempts;
+      const terminal = [400, 401, 403, 404, 409, 413, 415, 501].includes(error.status) || job.attempts >= this.inbox.maxAttempts;
       if (terminal) {
         try {
           await this.deliver(job, failureText(error));
@@ -194,8 +302,10 @@ async function bodyOf(req) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-export function createCollector({env = process.env, fetchImpl = fetch, wecom, inbox, wxCrypto, logger = console,
+export function createCollector({env = process.env, fetchImpl = fetch, wecom, inbox, wxCrypto, multimodal, logger = console,
   defaultInboxPath = fileURLToPath(new URL('../.data/inbox.sqlite', import.meta.url))} = {}) {
+  const ocrEnabled = multimodal === true || multimodal?.ocr === true || env.COLLECTOR_ENABLE_MULTIMODAL === '1' || env.COLLECTOR_ENABLE_OCR === '1';
+  const asrEnabled = multimodal === true || multimodal?.asr === true || env.COLLECTOR_ENABLE_MULTIMODAL === '1' || env.COLLECTOR_ENABLE_ASR === '1';
   const concurrency = Number(env.COLLECTOR_CONCURRENCY ?? 4);
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 8) throw new Error('COLLECTOR_CONCURRENCY 须为1—8');
   const configuredDb = env.COLLECTOR_DB;
@@ -238,14 +348,39 @@ export function createCollector({env = process.env, fetchImpl = fetch, wecom, in
       const reply = text => respond(200, encryptReplyXml(crypto, textReplyXml(userId, env.WECOM_CORP_ID, text)), 'application/xml; charset=utf-8');
       const type = xmlField(message, 'MsgType');
       if (type === 'event') return respond(200, 'success');
-      if (['text', 'voice'].includes(type) && xmlField(message, 'AgentID') !== String(env.WECOM_AGENT_ID)) return respond(403, 'missing application identity');
+      if (['text', 'voice', 'image'].includes(type) && xmlField(message, 'AgentID') !== String(env.WECOM_AGENT_ID)) return respond(403, 'missing application identity');
       if (!appId || !bridgeKey || bridgeKey.length < 24 || !wecom.configured) return reply('知识库员工身份桥接或答复推送尚未配置，本条尚未入库，请联系管理员完成接入。');
-      const text = type === 'text' ? xmlField(message, 'Content') : type === 'voice' ? xmlField(message, 'Recognition') : null;
-      if (!text?.trim()) return reply(type === 'voice' ? '语音未识别出文字，本条尚未入库，请重发文字。' : '目前仅支持文字和已转写的语音，本条附件尚未入库。');
       const msgId = xmlField(message, 'MsgId'), seconds = Number(xmlField(message, 'CreateTime'));
+      let text = '';
+      let media = null;
+      if (type === 'text') {
+        text = xmlField(message, 'Content') ?? '';
+        if (!text.trim()) return reply('目前仅支持文字和已转写的语音，本条附件尚未入库。');
+      } else if (type === 'voice') {
+        const recognized = xmlField(message, 'Recognition') ?? '';
+        if (recognized.trim()) {
+          text = recognized.trim();
+        } else if (asrEnabled) {
+          const mediaId = xmlField(message, 'MediaId') ?? '';
+          if (!/^[A-Za-z0-9._=-]{1,256}$/.test(mediaId)) return reply('语音附件编号无效，本条尚未入库。');
+          media = {kind: 'voice', media_id: mediaId, format: (xmlField(message, 'Format') ?? 'amr').slice(0, 16)};
+        } else {
+          return reply('语音未识别出文字，本条尚未入库，请重发文字。');
+        }
+      } else if (type === 'image') {
+        if (ocrEnabled) {
+          const mediaId = xmlField(message, 'MediaId') ?? '';
+          if (!/^[A-Za-z0-9._=-]{1,256}$/.test(mediaId)) return reply('图片附件编号无效，本条尚未入库。');
+          media = {kind: 'image', media_id: mediaId, format: ''};
+        } else {
+          return reply('目前仅支持文字和已转写的语音，本条附件尚未入库。');
+        }
+      } else {
+        return reply('目前仅支持文字和已转写的语音，本条附件尚未入库。');
+      }
       if (!msgId || !Number.isFinite(seconds) || seconds <= 0) return respond(400, 'missing message identity');
       const occurredAt = new Date(seconds * 1000).toISOString();
-      const job = inbox.enqueue({appId, externalId: userId, msgId, text: text.trim(), occurredAt});
+      const job = inbox.enqueue({appId, externalId: userId, msgId, text: text.trim(), media, occurredAt});
       // 新消息不再先回一句“已进入队列”的机器腔回执：空响应表示已收到，真正的回答稍后推送。
       if (job.status !== 'done' && job.status !== 'dead') return respond(200, '');
       return reply(job.status === 'done' ? '这条我已经回过你啦，往上翻翻看～'
