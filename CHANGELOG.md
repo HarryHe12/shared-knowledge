@@ -1,5 +1,12 @@
 # Changelog
 
+## v3.18.0 (2026-12-30)
+
+- 新增轻量、安全的多轮对话指代改写（Query Rewrite）机制（`team-app/src/query-rewrite.mjs`、`team-app/src/conversation.mjs`、`team-app/src/chat.mjs`）：
+  - **按需触发与零额外延迟**：仅当同对话存在历史记录且当前提问包含明显指代、省略或追问特征（如“它、这个、那家店、二店呢、后来呢、怎么处理的、多少钱”等）时触发模型改写；单轮提问和语义完整的独立问句直接透传，不增加额外模型调用和延迟。
+  - **实体/门店/时间范围继承与优雅降级**：结合同对话最近 6 轮上下文补全独立检索问句，改写成功时直接用独立检索词避免旧门店/旧对象污染召回，生效知识模式下同步继承改写后的 `as_of` 日期（当前提问显式提及“今天/今日”时优先）；无模型、超时（默认 8 秒，支持 `TEAM_QUERY_REWRITE_TIMEOUT_MS` 配置）、调用异常或输出无效时自动降级回原始提问与原有“上一句 + 当前问句”补查策略，不影响主流程。
+  - **权限隔离与可追溯元数据**：改写仅读取当前员工同一对话内的有效未删除历史，不跨越用户或权限范围；改写期间权限撤销或记录版本变化（`403`/`404`/`409`）立即中止上抛；原始用户输入完整保留用于消息展示与回答提示词，改写词仅用于证据与 Wiki 检索，并在响应 `coverage.rewritten_query` 中可追溯。
+
 ## v3.17.0 (2026-12-29)
 
 - 升级混合检索与 Rerank 精排引擎以适配大规模文档/会议纪要语料（`team-app/src/retrieval.mjs`、`team-app/src/unified-search.mjs`、`team-app/src/current-knowledge.mjs`、`team-app/scripts/warmup-embeddings.mjs`）：

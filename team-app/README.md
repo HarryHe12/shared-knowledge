@@ -322,7 +322,7 @@ const response = await kb.sendMessage(conversation.id, {
 | `POST correct/withdraw/restore/purge` | 作者纠错、撤回、恢复、彻底删除 |
 | `GET record-history?id=...` | 当前范围的记录及修订历史 |
 
-单范围用正文 `scope_id` 或 `X-Knowledge-Scope`，GET 还可用查询参数。多范围用 `scope_ids`，最多 40 个、同公司且全部获准后才执行。对话范围和入口不可变，切换范围创建新对话；对话属于个人，同事不能读。目前历史用于展示，本次检索以当前问题为准，尚未实现可靠的“它/刚才那件事”指代解析，提问需写清项目或事项名称。
+单范围用正文 `scope_id` 或 `X-Knowledge-Scope`，GET 还可用查询参数。多范围用 `scope_ids`，最多 40 个、同公司且全部获准后才执行。对话范围和入口不可变，切换范围创建新对话；对话属于个人，同事不能读。多轮对话已支持轻量指代改写（`src/query-rewrite.mjs`）：仅当同对话存在历史且当前提问包含明显指代、省略或追问特征（如“它、这个、那家店、二店呢、后来呢、怎么处理的、多少钱”等）时触发，单轮与独立问句直接透传；改写仅使用本人当前对话历史，异常/超时优雅降级，原始问句保留用于展示与日志，改写词仅用于检索并在 `coverage.rewritten_query` 中可追溯。
 
 入职 API 使用普通员工账号会话，允许待审账号提交和查看自己的申请；应用会话不能调用这些接口，避免通过品牌入口扩大管理权限。未来小程序可复用 SDK 中的申请、审核方法，但仍需另做可信的待审员工登录与外部身份绑定流程，不能直接拿未绑定 OpenID 获取内部权限。
 
@@ -338,7 +338,7 @@ const response = await kb.sendMessage(conversation.id, {
 
 > 推荐问答使用按量付费的对话模型，例如 `TEAM_PROVIDER=deepseek`、`TEAM_MODEL=deepseek-v4-flash`（凭据用 `DEEPSEEK_API_KEY` 或 pi 凭据）。各家 Coding Plan / Token Plan 订阅套餐的条款通常只允许在编程工具里交互使用，禁止接入自建后端，存在停用风险。
 
-聊天问答采用对话式回答（`src/conversation.mjs`）：模型直接写自然语言，用 `[n]` 标注所用资料，系统把编号映射为引用并从正文中去掉；会带上同一对话最近 6 轮聊天，追问时连同上一句一起检索。自动意图分为 `save`（模型同时生成一句自然确认）、`query`、`chat`（问候、道谢不入库），不会反问“保存还是查询”。回答结果中的 `grounded` 表示是否引用了团队记录。
+聊天问答采用对话式回答（`src/conversation.mjs`）：模型直接写自然语言，用 `[n]` 标注所用资料，系统把编号映射为引用并从正文中去掉；会带上同一对话最近 6 轮聊天。遇到明显指代/省略的追问时，先由 `src/query-rewrite.mjs` 结合最近 6 轮本人同对话上下文改写为独立检索问句（默认超时 8 秒，可用 `TEAM_QUERY_REWRITE_TIMEOUT_MS` 调整），生效知识模式下同步继承解析出的适用日期；改写失败、超时或无模型可用时自动降级回原有“上一句 + 当前问句”补查策略，不吞权限或版本冲突错误。自动意图分为 `save`（模型同时生成一句自然确认）、`query`、`chat`（问候、道谢不入库），不会反问“保存还是查询”。回答结果中的 `grounded` 表示是否引用了团队记录。
 
 可选检索配置见 `.env.retrieval.example` 和 [模型对比说明](eval/README.md)：`TEAM_RETRIEVAL_MODE=bm25|vector|hybrid|hybrid-rerank`，`TEAM_EMBEDDING_URL/MODEL/KEY`，`TEAM_RERANK_URL/MODEL/KEY`。
 
