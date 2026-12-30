@@ -317,6 +317,8 @@ function importDocumentRecords(store, knowledge, user, scopeId, input) {
     chunkTexts = splitDocumentChunks(input.text, {
       title: typeof input.title === 'string' ? input.title : '',
       filename: typeof input.filename === 'string' ? input.filename : '',
+      topic: typeof input.topic === 'string' ? input.topic : '',
+      ...(input.max_chars !== undefined && input.max_chars !== null && input.max_chars !== '' ? {maxChars: input.max_chars} : {}),
     }).map(c => c.text);
   } else {
     throw fail('请提供要导入的正文或分段内容');
@@ -330,6 +332,7 @@ function importDocumentRecords(store, knowledge, user, scopeId, input) {
       changes: [],
       occurred_at: input.occurred_at,
       idempotency,
+      ...(Array.isArray(input.topic_tags) ? {topic_tags: input.topic_tags} : {}),
     });
     return {
       id: saved.id,

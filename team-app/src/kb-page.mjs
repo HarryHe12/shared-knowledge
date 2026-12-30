@@ -674,6 +674,44 @@ export const kbPage = String.raw`<!doctype html>
       flex-wrap: wrap;
     }
     .chunk-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+    .chunk-tab-btn { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .context-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      background: #ffffff;
+      border: 1px solid #cfe0d6;
+      border-radius: 9px;
+      padding: 8px 11px;
+      margin-bottom: 10px;
+      font-size: 12px;
+      color: var(--ink);
+    }
+    .context-label {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--primary);
+      background: var(--primary-soft);
+      padding: 2px 7px;
+      border-radius: 6px;
+      white-space: nowrap;
+    }
+    .context-crumb {
+      font-weight: 600;
+      color: var(--ink-strong);
+      overflow-wrap: anywhere;
+    }
+    .context-sep { color: #8aa397; font-size: 12px; }
+    .context-pill {
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--surface-tint);
+      color: var(--ink);
+      padding: 2px 7px;
+      border-radius: 6px;
+      white-space: nowrap;
+    }
     .preview-pre {
       background: #ffffff;
       border: 1px solid var(--border);
@@ -909,19 +947,31 @@ export const kbPage = String.raw`<!doctype html>
                   </div>
                   <input id="file-input" type="file" accept=".md,.markdown,.txt,.csv,.docx,.xlsx,.pdf" class="is-hidden" />
                 </div>
-                <div class="field-group">
-                  <label for="file-title-input">自定义标题（留空则使用文件名）</label>
-                  <input id="file-title-input" type="text" maxlength="120" placeholder="例如：2026年12月新品标准配方" />
+                <div class="field-row">
+                  <div class="field-group">
+                    <label for="file-title-input">自定义标题（可选）</label>
+                    <input id="file-title-input" type="text" maxlength="120" placeholder="留空则使用文件名" />
+                  </div>
+                  <div class="field-group">
+                    <label for="file-topic-input">业务主题（可选）</label>
+                    <input id="file-topic-input" type="text" maxlength="80" placeholder="如：冷链SOP、报价" />
+                  </div>
                 </div>
               </div>
 
               <div id="ingest-text-box" class="is-hidden">
-                <div class="field-group">
-                  <label for="manual-title-input">文档标题（可选）</label>
-                  <input id="manual-title-input" type="text" maxlength="120" placeholder="例如：一店节假日排班与备料安排" />
+                <div class="field-row">
+                  <div class="field-group">
+                    <label for="manual-title-input">文档标题（可选）</label>
+                    <input id="manual-title-input" type="text" maxlength="120" placeholder="如：一店节假日排班" />
+                  </div>
+                  <div class="field-group">
+                    <label for="manual-topic-input">业务主题（可选）</label>
+                    <input id="manual-topic-input" type="text" maxlength="80" placeholder="如：排班规范、复盘" />
+                  </div>
                 </div>
                 <div class="field-group">
-                  <label for="manual-body-input">知识正文（支持 Markdown；超过 19,000 字将自动按章节分段）</label>
+                  <label for="manual-body-input">知识正文（支持 Markdown；超过 19,000 字将按章节自动分段）</label>
                   <textarea id="manual-body-input" placeholder="粘贴会议纪要、SOP 更新、运营复盘或业务规则…"></textarea>
                 </div>
               </div>
@@ -950,11 +1000,12 @@ export const kbPage = String.raw`<!doctype html>
               </div>
               <div id="chunk-notice" class="notice-box is-hidden"></div>
               <div id="chunk-tabs" class="chunk-tabs is-hidden"></div>
+              <div id="chunk-context-bar" class="context-bar is-hidden"></div>
               <pre id="ingest-preview" class="preview-pre">选择左侧文件或填写文字后，这里会展示即将写入知识库的正文与分段计划。</pre>
               <div style="font-size:12px;color:var(--muted);line-height:1.6">
                 <strong>说明：</strong><br />
                 1. 每次提交使用独立幂等键，重试不会造成重复入库；<br />
-                2. 超长文件自动按标题/段落切分为多节关联记录；<br />
+                2. 超长文件自动按章节层级切分，每节保留文档名、章节路径与必要的上文锚点；<br />
                 3. 存入后若服务启用了生效知识模式，后台会自动更新「Wiki 整理稿」。
               </div>
             </div>
@@ -1018,6 +1069,8 @@ export const kbPage = String.raw`<!doctype html>
       openCitations: new Set(),
       statusInfo: null,
       ingestMode: 'file',
+      selectedFile: null,
+      parseSeq: 0,
       parsedFile: null,
       previewChunkIdx: 0,
       draftKey: '',
@@ -1111,9 +1164,9 @@ export const kbPage = String.raw`<!doctype html>
           continue;
         }
 
-        const heading = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+        const heading = /^(#{1,6})\s+(.+)$/.exec(trimmed);
         if (heading) {
-          const el = document.createElement('h' + heading[1].length);
+          const el = document.createElement('h' + Math.min(4, heading[1].length));
           el.textContent = heading[2];
           container.appendChild(el);
           i++;
@@ -1279,7 +1332,12 @@ export const kbPage = String.raw`<!doctype html>
 
         const snip = document.createElement('div');
         snip.className = 'doc-item-snippet';
-        snip.textContent = String(doc.text || '').replace(/[#>*\x60]/g, '').replace(/\s+/g, ' ').trim().slice(0, 110);
+        const bodyLines = String(doc.text || '').split('\n').map(l => l.trim()).filter(Boolean);
+        const titleLine = docTitleOf(doc);
+        const snipSource = bodyLines.length > 1 && bodyLines[0].replace(/^#+\s*/, '').slice(0, 90) === titleLine
+          ? bodyLines.slice(1).join(' ')
+          : bodyLines.join(' ');
+        snip.textContent = snipSource.replace(/[#>*\x60]/g, '').replace(/\s+/g, ' ').trim().slice(0, 110);
 
         const foot = document.createElement('div');
         foot.className = 'doc-item-foot';
@@ -1570,6 +1628,66 @@ export const kbPage = String.raw`<!doctype html>
       renderIngestPreview();
     }
 
+    function renderContextBar(chunk, fallbackMeta = null) {
+      const bar = $('chunk-context-bar');
+      bar.replaceChildren();
+      const pathParts = Array.isArray(chunk?.heading_path) && chunk.heading_path.length
+        ? chunk.heading_path
+        : (chunk?.section_path ? chunk.section_path.split(/\s*>\s*/).filter(Boolean) : (fallbackMeta?.heading_path || []));
+      const topic = chunk?.topic || fallbackMeta?.topic || '';
+      const pageRange = chunk?.page_range || '';
+      const hasOverlap = Boolean(chunk?.has_overlap);
+      if (!pathParts.length && !topic && !pageRange && !hasOverlap) {
+        bar.classList.add('is-hidden');
+        return;
+      }
+      const label = document.createElement('span');
+      label.className = 'context-label';
+      label.textContent = '章节上下文';
+      bar.appendChild(label);
+      pathParts.forEach((seg, idx) => {
+        if (idx > 0) {
+          const sep = document.createElement('span');
+          sep.className = 'context-sep';
+          sep.textContent = '›';
+          bar.appendChild(sep);
+        }
+        const crumb = document.createElement('span');
+        crumb.className = 'context-crumb';
+        crumb.textContent = seg;
+        bar.appendChild(crumb);
+      });
+      if (topic) {
+        const pill = document.createElement('span');
+        pill.className = 'context-pill';
+        pill.textContent = '主题：' + topic;
+        bar.appendChild(pill);
+      }
+      if (pageRange) {
+        const pill = document.createElement('span');
+        pill.className = 'context-pill';
+        pill.textContent = '第 ' + pageRange + ' 页';
+        bar.appendChild(pill);
+      }
+      if (hasOverlap) {
+        const pill = document.createElement('span');
+        pill.className = 'context-pill';
+        pill.textContent = '承接上文 ' + (chunk.overlap_chars || 0) + ' 字';
+        bar.appendChild(pill);
+      }
+      bar.classList.remove('is-hidden');
+    }
+
+    function shortChunkLabel(chunk) {
+      const leaf = Array.isArray(chunk?.heading_path) && chunk.heading_path.length > 1
+        ? chunk.heading_path[chunk.heading_path.length - 1]
+        : '';
+      const trimmedLeaf = leaf.length > 9 ? leaf.slice(0, 8) + '…' : leaf;
+      return '第 ' + chunk.index + '/' + chunk.total + ' 节' +
+        (trimmedLeaf ? ' · ' + trimmedLeaf : '') +
+        ' (' + chunk.char_count + '字)';
+    }
+
     function renderIngestPreview() {
       const notice = $('chunk-notice');
       const tabs = $('chunk-tabs');
@@ -1582,6 +1700,7 @@ export const kbPage = String.raw`<!doctype html>
           $('preview-badge').className = 'badge badge-read';
           notice.classList.add('is-hidden');
           tabs.classList.add('is-hidden');
+          $('chunk-context-bar').classList.add('is-hidden');
           $('ingest-preview').textContent = '拖拽或选择左侧文件后，服务端会在本地提取 Markdown 内容并展示在这里，确认后再存入。';
           return;
         }
@@ -1598,8 +1717,9 @@ export const kbPage = String.raw`<!doctype html>
           p.chunks.forEach((c, idx) => {
             const b = document.createElement('button');
             b.type = 'button';
-            b.className = 'btn btn-sm' + (idx === state.previewChunkIdx ? ' btn-primary' : '');
-            b.textContent = '第 ' + c.index + '/' + c.total + ' 节 (' + c.char_count + '字)';
+            b.className = 'btn btn-sm chunk-tab-btn' + (idx === state.previewChunkIdx ? ' btn-primary' : '');
+            b.textContent = shortChunkLabel(c);
+            if (c.section_path) b.title = c.section_path;
             b.onclick = () => { state.previewChunkIdx = idx; renderIngestPreview(); };
             tabs.appendChild(b);
           });
@@ -1607,25 +1727,39 @@ export const kbPage = String.raw`<!doctype html>
           tabs.classList.add('is-hidden');
         }
         const activeChunk = p.chunks[state.previewChunkIdx] || p.chunks[0];
+        renderContextBar(activeChunk);
         $('ingest-preview').textContent = activeChunk?.text || '';
       } else {
         notice.classList.add('is-hidden');
         tabs.classList.add('is-hidden');
         const title = $('manual-title-input').value.trim();
+        const topic = $('manual-topic-input').value.trim();
         const body = $('manual-body-input').value.trim();
         if (!body) {
           $('preview-badge').textContent = '等待输入正文';
           $('preview-badge').className = 'badge badge-read';
+          $('chunk-context-bar').classList.add('is-hidden');
           $('ingest-preview').textContent = '在左侧粘贴或填写正文后，这里将同步展示最终写入格式。';
         } else {
-          const estChunks = Math.max(1, Math.ceil(body.length / 18500));
+          const estChunks = Math.max(1, Math.ceil(body.length / 18400));
           $('preview-badge').textContent = body.length + ' 字' + (estChunks > 1 ? ' · 预计分 ' + estChunks + ' 节' : '');
           $('preview-badge').className = 'badge badge-write';
           if (estChunks > 1) {
-            notice.textContent = '正文超过单条 19,000 字符，提交时服务端将自动按段落切分为约 ' + estChunks + ' 条关联记录。';
+            notice.textContent = '正文超过单条上限，提交时服务端将自动按章节层级切分为约 ' + estChunks + ' 条关联记录，并注入上下文路径。';
             notice.classList.remove('is-hidden');
           }
-          $('ingest-preview').textContent = (title ? '# ' + title + '\n\n' : '') + body;
+          const headingLine = body.split('\n').map(l => l.trim()).find(l => /^#{1,6}\s+/.test(l));
+          const previewPath = [];
+          if (title) previewPath.push(title);
+          if (headingLine) {
+            const hText = headingLine.replace(/^#{1,6}\s+/, '').trim();
+            if (hText && hText !== title) previewPath.push(hText);
+          }
+          renderContextBar(null, {heading_path: previewPath, topic});
+          const headerParts = [];
+          if (topic) headerParts.push('主题：' + topic);
+          const metaBlock = headerParts.length ? '> ' + headerParts.join(' ｜ ') + '\n\n' : '';
+          $('ingest-preview').textContent = (title && !body.startsWith('# ') ? '# ' + title + '\n\n' : '') + metaBlock + body;
         }
       }
     }
@@ -1641,6 +1775,8 @@ export const kbPage = String.raw`<!doctype html>
         showToast('当前账号没有可写入的知识范围', true);
         return;
       }
+      state.selectedFile = file;
+      const seq = ++state.parseSeq;
       $('preview-badge').textContent = '正在本地解析文件…';
       $('preview-badge').className = 'badge badge-updating';
       $('ingest-preview').textContent = '正在读取并提取 ' + file.name + ' …';
@@ -1653,6 +1789,7 @@ export const kbPage = String.raw`<!doctype html>
           reader.readAsDataURL(file);
         });
         const title = $('file-title-input').value.trim();
+        const topic = $('file-topic-input').value.trim();
         const parsed = await api('documents/parse', {
           method: 'POST',
           body: {
@@ -1660,14 +1797,17 @@ export const kbPage = String.raw`<!doctype html>
             filename: file.name,
             content_base64: base64,
             ...(title ? {title} : {}),
+            ...(topic ? {topic} : {}),
           },
         });
+        if (seq !== state.parseSeq) return;
         state.parsedFile = parsed;
         state.previewChunkIdx = 0;
         state.draftKey = newIdempotencyKey();
         hideToast();
         renderIngestPreview();
       } catch (err) {
+        if (seq !== state.parseSeq) return;
         state.parsedFile = null;
         renderIngestPreview();
         showToast(err.message, true);
@@ -1694,6 +1834,7 @@ export const kbPage = String.raw`<!doctype html>
           scope_id: targetScopeId,
           filename: state.parsedFile.filename,
           title: state.parsedFile.title,
+          ...(state.parsedFile.topic ? {topic: state.parsedFile.topic} : {}),
           chunks: state.parsedFile.chunks.map(c => c.text),
           occurred_at,
           idempotency_key: state.draftKey,
@@ -1707,6 +1848,7 @@ export const kbPage = String.raw`<!doctype html>
         payload = {
           scope_id: targetScopeId,
           title: $('manual-title-input').value.trim() || undefined,
+          topic: $('manual-topic-input').value.trim() || undefined,
           text,
           occurred_at,
           idempotency_key: state.draftKey,
@@ -1718,12 +1860,15 @@ export const kbPage = String.raw`<!doctype html>
       btn.textContent = '正在写入…';
       try {
         const res = await api('documents/import', {method: 'POST', body: payload});
+        state.selectedFile = null;
         state.parsedFile = null;
         state.previewChunkIdx = 0;
         state.draftKey = '';
         $('file-input').value = '';
         $('file-title-input').value = '';
+        $('file-topic-input').value = '';
         $('manual-title-input').value = '';
+        $('manual-topic-input').value = '';
         $('manual-body-input').value = '';
         const targetScope = state.scopes.find(s => s.id === targetScopeId);
         const firstId = res.records?.[0]?.id?.slice(0, 8) || '';
@@ -1955,7 +2100,10 @@ export const kbPage = String.raw`<!doctype html>
 
     $('ingest-mode-file').onclick = () => { state.ingestMode = 'file'; renderIngestView(); };
     $('ingest-mode-text').onclick = () => { state.ingestMode = 'text'; state.draftKey = newIdempotencyKey(); renderIngestView(); };
+    $('file-title-input').onchange = () => { if (state.selectedFile) handleLocalFile(state.selectedFile); };
+    $('file-topic-input').onchange = () => { if (state.selectedFile) handleLocalFile(state.selectedFile); };
     $('manual-title-input').oninput = () => { state.draftKey = newIdempotencyKey(); renderIngestPreview(); };
+    $('manual-topic-input').oninput = () => { state.draftKey = newIdempotencyKey(); renderIngestPreview(); };
     $('manual-body-input').oninput = () => { state.draftKey = newIdempotencyKey(); renderIngestPreview(); };
 
     $('dropzone').onclick = () => $('file-input').click();
@@ -1973,12 +2121,16 @@ export const kbPage = String.raw`<!doctype html>
       if (file) handleLocalFile(file);
     };
     $('ingest-reset-btn').onclick = () => {
+      state.selectedFile = null;
+      state.parseSeq++;
       state.parsedFile = null;
       state.previewChunkIdx = 0;
       state.draftKey = '';
       $('file-input').value = '';
       $('file-title-input').value = '';
+      $('file-topic-input').value = '';
       $('manual-title-input').value = '';
+      $('manual-topic-input').value = '';
       $('manual-body-input').value = '';
       renderIngestPreview();
     };
